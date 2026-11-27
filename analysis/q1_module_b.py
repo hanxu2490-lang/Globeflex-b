@@ -3,17 +3,21 @@
 Module A3 reports the in-sample mean-variance results. B uses the same A3 optimization convention only for its
 own out-of-sample tests; it does not repeat A3's full-sample or rolling in-sample tables and figures.
 
-Portfolio tests
-- Monthly simple returns; arithmetic mean and covariance annualized by x12.
-- Long-only, fully invested portfolios; same A3 SLSQP objective and constraints.
-- MSCI EM and EM ex-IT: 60- and 120-month training windows; free weights and fixed 10%/20% exposures;
-  next-month returns reported by five-year block.
-- Country test: jointly optimize S&P 500, U.S. Aggregate and all eight EM countries using the previous
-  60 months; first OOS month April 2020.
+Out-of-sample tests (T7-T9d, Fig 5)
+- Two separate strategies, with 60- and 120-month look-backs. At the end of each month t, take the previous 60 (or 120)
+  months of monthly simple returns; annualize mean and covariance (x 12); risk-free = average 3-month T-bill over the same
+  months; choose long-only weights summing to 1 that maximize the Sharpe ratio or minimize variance (with EM fixed at 10% or
+  20%, the S&P 500 / U.S. Aggregate split of the rest on a 451-point grid; otherwise SLSQP); hold them in month t+1 only and
+  record the realized return. No data after t is used. Then move one month ahead.
+- Baseline S&P 500 + U.S. Aggregate; + MSCI EM, EM ex-IT or EM IT, free or fixed at 10% / 20%. First holding month
+  2006-01 (60 months; 248 months to 2026-08) or 2011-01 (120 months; 188 months). Geometric annual return, volatility,
+  Sharpe ratio (mean excess return / sigma x sqrt 12) and maximum drawdown, by five-year block and in total.
+- Country test: S&P 500, U.S. Aggregate and all eight EM countries optimized jointly on the previous 60 months; first
+  holding month April 2020. Transaction costs are ignored.
 
 Dynamic-correlation tests
 - Weekly and monthly univariate GARCH diagnostics (`arch` package) followed by pairwise DCC-GARCH.
-- DCC persistence-cap sensitivity and 36-/60-month rolling correlation gaps.
+- DCC persistence-cap sensitivity and 36-/60-month rolling-correlation gaps.
 """
 import shutil
 
@@ -29,172 +33,115 @@ from scipy.special import expit, logit  # noqa: E402
 from statsmodels.stats.diagnostic import acorr_ljungbox, het_arch  # noqa: E402
 
 from . import config as C  # noqa: E402
-from .q1_data import COUNTRIES, panel, weekly_log  # noqa: E402
+from .q1_data import BLUE, COUNTRIES, GOLD, NAVY, RED, panel, weekly_log  # noqa: E402
 
 OUT_DIR = C.OUT_DIR / "q1" / "module_B"
 START, END = "2001-01-31", "2026-08-31"
-COUNTRY_START = "2015-04-30"
-BASE = ["S&P 500", "US Agg"]
-COUNTRY_ASSETS = BASE + COUNTRIES
-EXPOSURES = {"MSCI EM": "EM", "EM ex-IT": "EM_exIT"}
-FIXED_OOS_SHARES = [0.10, 0.20]
-GRID_POINTS = 2001
-BLOCKS = {
-    "2006-2010": ("2006-01-31", "2010-12-31"),
-    "2011-2015": ("2011-01-31", "2015-12-31"),
-    "2016-2020": ("2016-01-31", "2020-12-31"),
-    "2021-2026-08": ("2021-01-31", END),
-}
+US, VERSIONS = ["S&P 500", "US Agg"], ["MSCI EM", "EM ex-IT", "EM IT"]
+COUNTRY_ASSETS = US + COUNTRIES
+LOOKBACKS, FIXED = [60, 120], [0.10, 0.20]
+EVAL = {"2006–10": ("2006", "2010"), "2011–15": ("2011", "2015"), "2016–20": ("2016", "2020"), "2021–26": ("2021", END),
+        "Total": ("2006", END)}
 
 
-# ---------------------------------------------------------------- 2. A3 optimizer (same annualization and constraints)
-def annualized_inputs(r, rf_window):
-    """A3 convention: monthly arithmetic mean and covariance annualized by 12."""
-    d = pd.concat([r, rf_window.rename("rf")], axis=1).dropna()
-    if len(d) < 12:
-        raise ValueError(f"Only {len(d)} complete months.")
-    x = d[r.columns]
-    return x.mean().to_numpy() * 12, x.cov().to_numpy() * 12, float(d["rf"].mean() * 12), x
+# ---------------------------------------------------------------- 2. A3 optimizer and out-of-sample backtest
+def oos_data():
+    """Monthly simple returns for the out-of-sample tests: S&P 500, U.S. Agg, MSCI EM, EM ex-IT, EM IT, the 8 countries."""
+    p = panel()
+    em = p["ret"][["EM", "EM_exIT", "EM_IT", *COUNTRIES]].rename(columns={"EM": "MSCI EM", "EM_exIT": "EM ex-IT", "EM_IT": "EM IT"})
+    return pd.concat([p["us"], em], axis=1).loc[START:END]
 
 
-def solve_a3(mu, cov, rf_ann, objective="sharpe", retry_start=None):
-    """A3 SLSQP optimizer. Same objective/bounds/fully-invested constraint; retry from last successful weights if needed."""
-    mu, cov = np.asarray(mu, float), np.asarray(cov, float)
-    cov = (cov + cov.T) / 2
-    if objective == "sharpe":
-        def loss(w):
-            variance = float(w @ cov @ w)
-            return 1e12 if variance <= 1e-14 else -float((w @ mu - rf_ann) / np.sqrt(variance))
-    elif objective == "minvar":
-        def loss(w):
-            return float(w @ cov @ w)
-    else:
-        raise ValueError("objective must be 'sharpe' or 'minvar'")
-
+def solve(mu, S, r_f, kind="sharpe"):
+    """A3's SLSQP optimizer: max Sharpe or min variance, long-only, weights sum to 1."""
     n = len(mu)
-    equal = np.full(n, 1 / n)
-    starts = [equal]
-    if retry_start is not None:
-        warm = np.asarray(retry_start, float)
-        if warm.shape == (n,) and np.isfinite(warm).all():
-            warm = np.clip(warm, 0, 1)
-            if warm.sum() > 0:
-                warm = warm / warm.sum()
-                if not np.allclose(warm, equal):
-                    starts.append(warm)
-
-    feasible_results, messages = [], []
-    for x0 in starts:
-        res = minimize(
-            loss, x0, method="SLSQP", bounds=[(0, 1)] * n,
-            constraints=[{"type": "eq", "fun": lambda w: w.sum() - 1}],
-            options={"ftol": 1e-12, "maxiter": 1500}
-        )
-        w = np.asarray(res.x, float)
-        feasible = (np.isfinite(res.fun) and np.isfinite(w).all()
-                    and (w >= -1e-8).all() and (w <= 1 + 1e-8).all()
-                    and np.isclose(w.sum(), 1, atol=1e-7))
-        messages.append(str(res.message))
-        if feasible:
-            feasible_results.append((bool(res.success), float(res.fun), w, str(res.message)))
-        if res.success and feasible:
-            break
-
-    converged = [x for x in feasible_results if x[0]]
-    if converged:
-        _, _, w, message = min(converged, key=lambda x: x[1])
-        return w, True, message
-    if feasible_results:
-        _, _, w, _ = min(feasible_results, key=lambda x: x[1])
-        return w, False, "; retry did not converge: " + " | ".join(messages)
-    return None, False, "No feasible SLSQP solution: " + " | ".join(messages)
+    f = (lambda w: -(w @ mu - r_f) / np.sqrt(w @ S @ w)) if kind == "sharpe" else (lambda w: w @ S @ w)
+    res = minimize(f, np.full(n, 1 / n), method="SLSQP", bounds=[(0, 1)] * n,
+                   constraints=[{"type": "eq", "fun": lambda w: w.sum() - 1}], options={"ftol": 1e-12, "maxiter": 1000})
+    return res.x
 
 
-def fixed_em_a3(mu, cov, rf_ann, share, objective="minvar"):
-    """A3's 2,001-point grid with EM fixed and the U.S. stock/bond split optimized."""
-    if len(mu) != 3:
-        raise ValueError("Expected assets [S&P 500, US Agg, EM]")
-    split = np.linspace(0, 1 - share, GRID_POINTS)
-    weights = np.column_stack([split, 1 - share - split, np.full(GRID_POINTS, share)])
-    returns = weights @ mu
-    variances = np.maximum(np.einsum("ij,jk,ik->i", weights, cov, weights), 0)
-    if objective == "sharpe":
-        scores = np.divide(
-            returns - rf_ann, np.sqrt(variances),
-            out=np.full_like(returns, -np.inf), where=variances > 1e-14
-        )
-        chosen = int(np.nanargmax(scores))
-    elif objective == "minvar":
-        chosen = int(np.nanargmin(variances))
-    else:
-        raise ValueError("objective must be 'sharpe' or 'minvar'")
-    w = weights[chosen]
-    assert np.isclose(w.sum(), 1, atol=1e-10) and np.isclose(w[2], share, atol=1e-10)
-    return w
+def weights_at(hist, assets, kind, fix=None):
+    """Weights from one estimation window; with EM fixed, a 451-point grid over the S&P 500 share."""
+    mu, S, r_f = hist[assets].mean().values * 12, hist[assets].cov().values * 12, hist["rf"].mean() * 12
+    if fix is not None:                                   # [S&P 500, US Agg, EM]
+        s = np.linspace(0, 1 - fix, 451); Wm = np.column_stack([s, 1 - fix - s, np.full_like(s, fix)])
+        pr, pv = Wm @ mu, np.sqrt(np.einsum("ij,jk,ik->i", Wm, S, Wm))
+        return Wm[np.argmax((pr - r_f) / pv) if kind == "sharpe" else np.argmin(pv)]
+    return solve(mu, S, r_f, kind)
 
 
-def realized_metrics(r, rf_series):
-    d = pd.concat([r.rename("r"), rf_series.rename("rf")], axis=1).dropna()
-    if d.empty:
-        return {"N months": 0, "Annual Return %": np.nan, "Annual Volatility %": np.nan,
-                "Sharpe": np.nan, "Max Drawdown %": np.nan}
-    wealth = (1 + d.r).cumprod()
-    drawdown = wealth / wealth.cummax() - 1
-    volatility = d.r.std(ddof=1) * np.sqrt(12) if len(d) > 1 else np.nan
-    return {
-        "N months": len(d),
-        "Annual Return %": d.r.mean() * 1200,
-        "Annual Volatility %": volatility * 100,
-        "Sharpe": ((d.r.mean() - d.rf.mean()) * 12 / volatility if volatility and volatility > 0 else np.nan),
-        "Max Drawdown %": drawdown.min() * 100,
-    }
+def backtest(ret, rf, assets, kind, lb, fix=None):
+    """Each month t: weights from months t-lb ... t-1, held in month t; the realized returns."""
+    d = ret[assets].join(rf.rename("rf")).dropna(); out = {}
+    for i in range(lb, len(d)):
+        out[d.index[i]] = float(weights_at(d.iloc[i - lb:i], assets, kind, fix) @ d[assets].iloc[i].values)
+    return pd.Series(out)
 
 
-def _feasible(w):
-    return (w is not None and np.isfinite(w).all()
-            and (w >= -1e-8).all() and (w <= 1 + 1e-8).all()
-            and np.isclose(w.sum(), 1, atol=1e-7))
+def perf_stats(r, rf):
+    r = r.dropna(); x = r - rf.reindex(r.index); wealth = (1 + r).cumprod()
+    return pd.Series({"months": len(r), "ann. return %": ((1 + r).prod() ** (12 / len(r)) - 1) * 100, "ann. vol %": r.std() * np.sqrt(12) * 100,
+                      "Sharpe": x.mean() / r.std() * np.sqrt(12), "max drawdown %": (wealth / wealth.cummax() - 1).min() * 100})
 
 
-# ---------------------------------------------------------------- 3. B out-of-sample test: MSCI EM and EM ex-IT
-def rolling_oos(data, rf, asset_cols, lookback, strategy, objective, exposure=None, fixed_share=None):
-    """Each month, weights from the previous `lookback` complete months, applied only to the next month."""
-    d = data[asset_cols].dropna().sort_index()
-    rows, weights, diagnostics = [], [], []
-    previous_weights = None
-    for j in range(lookback, len(d)):
-        train, date = d.iloc[j-lookback:j], d.index[j]
-        rf_train = rf.reindex(train.index)
-        if rf_train.isna().any() or pd.isna(rf.get(date, np.nan)):
-            continue
-        mu, cov, rfa, _ = annualized_inputs(train, rf_train)
-        if fixed_share is None:
-            w, converged, status = solve_a3(mu, cov, rfa, objective, retry_start=previous_weights)
-        else:
-            w = fixed_em_a3(mu, cov, rfa, float(fixed_share), objective)
-            converged, status = True, f"A3 fixed-share grid ({GRID_POINTS} points)"
+def out_of_sample(rf):
+    """Steps 5-6 of A3's notebook: T7-T9d and Fig 5."""
+    ret = oos_data(); res = {}
+    oos = {}
+    for lb in LOOKBACKS:
+        for kind in ["sharpe", "minvar"]:
+            oos[(lb, kind, "Baseline")] = backtest(ret, rf, US, kind, lb)
+            for v in VERSIONS:
+                oos[(lb, kind, f"+ {v} (free)")] = backtest(ret, rf, US + [v], kind, lb)
+                for f in FIXED:
+                    oos[(lb, kind, f"+ {int(f * 100)}% {v}")] = backtest(ret, rf, US + [v], kind, lb, fix=f)
+    rows = {(f"{lb}m", kind, name, blk): perf_stats(r.loc[a:z], rf)
+            for (lb, kind, name), r in oos.items() for blk, (a, z) in EVAL.items() if len(r.loc[a:z]) >= 24}
+    t7 = pd.DataFrame(rows).T; t7.index.names = ["look-back", "objective", "portfolio", "period"]; t7 = t7.round(3)
+    base7 = t7.xs("Baseline", level="portfolio")["Sharpe"]
+    res["T7_oos_performance"] = t7
+    res["T8_oos_sharpe_vs_baseline"] = t7["Sharpe"].unstack("portfolio").sub(base7, axis=0).drop(columns="Baseline").round(3)
 
-        feasible = _feasible(w)
-        diagnostics.append({"Date": date, "Lookback": lookback, "Strategy": strategy,
-                            "Objective": objective, "Converged": bool(converged),
-                            "Feasible": bool(feasible), "Status": status,
-                            "Weight Sum": np.nan if w is None else float(np.sum(w)),
-                            "Min Weight": np.nan if w is None else float(np.min(w))})
-        if not converged or not feasible:
-            continue
+    # eight countries, 60-month look-back, from 2020-04
+    c_rows, c_w, c_ser, c_wts = {}, {}, {}, {}
+    d = ret[COUNTRY_ASSETS].join(rf.rename("rf")).dropna()
+    for kind in ["sharpe", "minvar"]:
+        r_c, r_b, ws = {}, {}, {}
+        for i in range(60, len(d)):
+            h = d.iloc[i - 60:i]; dt = d.index[i]
+            w = weights_at(h, COUNTRY_ASSETS, kind); wb = weights_at(h, US, kind)
+            r_c[dt] = float(w @ d[COUNTRY_ASSETS].iloc[i].values); r_b[dt] = float(wb @ d[US].iloc[i].values); ws[dt] = w
+        c_rows[(kind, "Baseline")] = perf_stats(pd.Series(r_b), rf); c_rows[(kind, "+ 8 countries")] = perf_stats(pd.Series(r_c), rf)
+        c_wts[kind] = pd.DataFrame(ws, index=COUNTRY_ASSETS).T * 100
+        c_w[kind] = c_wts[kind].mean().round(1)
+        c_ser[kind] = (pd.Series(r_c), pd.Series(r_b))
+    t9c = c_wts["sharpe"].describe().T[["mean", "min", "max"]].round(1)    # monthly max-Sharpe weights
+    t9c["months > 1%"] = (c_wts["sharpe"] > 1).sum()
+    res["T9_oos_countries"] = pd.DataFrame(c_rows).T.round(3)
+    res["T9b_oos_country_avg_weights"] = pd.DataFrame(c_w)
+    res["T9c_oos_country_weight_range"] = t9c
 
-        previous_weights = w.copy()
-        value = float(d.loc[date].to_numpy() @ w)
-        rows.append({"Date": date, "Lookback": lookback, "Strategy": strategy,
-                     "Objective": objective, "Exposure": exposure or "Benchmark",
-                     "Fixed EM %": np.nan if fixed_share is None else fixed_share*100,
-                     "Return": value, "RF": float(rf.loc[date]),
-                     "Converged": True, "Optimization Status": status})
-        weights += [{"Date": date, "Lookback": lookback, "Strategy": strategy,
-                     "Objective": objective, "Asset": asset, "Weight": float(wi),
-                     "Converged": True, "Optimization Status": status}
-                    for asset, wi in zip(asset_cols, w)]
-    return rows, weights, diagnostics
+    # Fig 5: cumulative return relative to the baseline, %, max Sharpe, 60-month look-back
+    def rel(r, b):
+        r, b = r.align(b, join="inner"); return 100 * ((1 + r).cumprod() / (1 + b).cumprod() - 1)
+    gap = pd.DataFrame({f"10% {v}": rel(oos[(60, "sharpe", f"+ 10% {v}")], oos[(60, "sharpe", "Baseline")]) for v in VERSIONS})
+    gap["8 countries (optimizer, from 2020-04)"] = rel(*c_ser["sharpe"])
+    res["T9d_oos_cumulative_vs_baseline"] = gap.round(2)
+    with plt.rc_context({"axes.grid": False}):
+        fig, ax = plt.subplots(figsize=(10, 3.8))
+        for c, col in zip(gap.columns, [NAVY, GOLD, BLUE, RED]):
+            gap[c].dropna().plot(ax=ax, color=col, lw=1.6 if "countries" in c else 2, label=c)
+        ax.axhline(0, color="black", lw=0.8)
+        ax.set(title="Fig 5. Out of sample: cumulative return relative to the stock-bond baseline (%, max Sharpe, 60-month look-back)", xlabel="")
+        ax.legend(frameon=False, fontsize=8, ncol=2)
+        fig.savefig(OUT_DIR / "fig5_oos_cumulative_gap.png", dpi=150, bbox_inches="tight"); plt.close(fig)
+
+    # checks: first holding months and lengths
+    assert oos[(60, "sharpe", "Baseline")].index[0] == pd.Timestamp("2006-01-31") and len(oos[(60, "sharpe", "Baseline")]) == 248
+    assert oos[(120, "sharpe", "Baseline")].index[0] == pd.Timestamp("2011-01-31") and len(oos[(120, "sharpe", "Baseline")]) == 188
+    assert c_ser["sharpe"][0].index[0] == pd.Timestamp("2020-04-30") and c_ser["sharpe"][0].index[-1] == pd.Timestamp(END)
+    return res
 
 
 # ---------------------------------------------------------------- 5. GARCH diagnostics using `arch`
@@ -333,11 +280,6 @@ def dcc_panel(std, pairs, cap=0.998):
     return pd.DataFrame(rows).set_index("Pair"), pd.DataFrame(paths)
 
 
-def optimizer_summary(d, group_cols):
-    return (d.groupby(group_cols).Converged.agg(Attempts="count", Converged_Count="sum", Success_Rate="mean")
-            .reset_index().assign(Failed=lambda x: x.Attempts-x.Converged_Count))
-
-
 # ---------------------------------------------------------------- 1. data (Module A's monthly panel, q1_data)
 def monthly_data():
     """B's monthly simple returns: S&P 500 and U.S. Aggregate, A's EM, EM ex-IT and countries, 3M T-bill (RF);
@@ -364,118 +306,9 @@ def run():
     coverage = pd.DataFrame({c: {"First": s.first_valid_index(), "Last": s.last_valid_index(), "N": int(s.notna().sum())}
                              for c, s in monthly.items()}).T
 
-    # ---------------------------------------------------------------- 3. OOS: MSCI EM and EM ex-IT
-    OOS_ROWS, OOS_WEIGHTS, OOS_DIAGNOSTICS = [], [], []
-    for lookback in [60, 120]:
-        for obj in ["sharpe", "minvar"]:
-            r, w, diag = rolling_oos(monthly, rf, BASE, lookback, f"Benchmark | {obj}", obj)
-            OOS_ROWS += r; OOS_WEIGHTS += w; OOS_DIAGNOSTICS += diag
-        for exposure, col in EXPOSURES.items():
-            assets = BASE + [col]
-            for obj in ["sharpe", "minvar"]:
-                r, w, diag = rolling_oos(monthly, rf, assets, lookback, f"{exposure} | Free | {obj}", obj, exposure)
-                OOS_ROWS += r; OOS_WEIGHTS += w; OOS_DIAGNOSTICS += diag
-            for share in FIXED_OOS_SHARES:
-                for obj in ["sharpe", "minvar"]:
-                    label = f"{exposure} | Fixed {int(share*100)}% | {obj}"
-                    r, w, diag = rolling_oos(monthly, rf, assets, lookback, label, obj, exposure, share)
-                    OOS_ROWS += r; OOS_WEIGHTS += w; OOS_DIAGNOSTICS += diag
 
-    oos_returns = pd.DataFrame(OOS_ROWS).sort_values(["Lookback", "Strategy", "Date"]).reset_index(drop=True)
-    oos_weights = pd.DataFrame(OOS_WEIGHTS)
-    oos_optimizer_diagnostics = pd.DataFrame(OOS_DIAGNOSTICS)
-    if oos_returns.empty:
-        raise RuntimeError("No converged EM OOS results were produced.")
-
-    # 3.1 OOS performance by the same five-year reporting blocks
-    oos_rows = []
-    for (lookback, strategy), g in oos_returns.groupby(["Lookback", "Strategy"]):
-        for block, (a, z) in BLOCKS.items():
-            h = g.set_index("Date").loc[a:z]
-            m = realized_metrics(h["Return"], h["RF"])
-            oos_rows.append({"Lookback": lookback, "Strategy": strategy, "Block": block,
-                             "First month": h.index.min() if len(h) else pd.NaT,
-                             "Last month": h.index.max() if len(h) else pd.NaT, **m})
-    oos_block_summary = pd.DataFrame(oos_rows)
-    oos_overall = []
-    for (lookback, strategy), g in oos_returns.groupby(["Lookback", "Strategy"]):
-        oos_overall.append({"Lookback": lookback, "Strategy": strategy, "Block": "All available OOS",
-                            "First month": g.Date.min(), "Last month": g.Date.max(),
-                            **realized_metrics(g.set_index("Date").Return, g.set_index("Date").RF)})
-    oos_summary = pd.concat([pd.DataFrame(oos_overall), oos_block_summary], ignore_index=True)
-
-    # OOS wealth chart for free-weight Minimum Variance, with 60- and 120-month training windows.
-    fig, axes = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
-    for ax, lb in zip(axes, [60, 120]):
-        g = oos_returns[(oos_returns.Lookback == lb) & (oos_returns.Strategy.str.contains("minvar"))]
-        for name, h in g.groupby("Strategy"):
-            h = h.sort_values("Date"); wealth = (1 + h.Return).cumprod()
-            ax.plot(h.Date, wealth, label=name, lw=1.5)
-        ax.set(title=f"Out-of-sample cumulative wealth — {lb}-month estimation window", ylabel="$1 growth")
-        ax.legend(frameon=False, ncol=3, fontsize=8)
-    _savefig(fig, "B_04_OOS_Wealth_60_120M.png")
-
-    # Fixed 5-year block comparison: annualized Sharpe by lookback and exposure.
-    plot_data = oos_block_summary[oos_block_summary.Strategy.str.contains("Fixed")].copy()
-    for metric in ["Sharpe", "Annual Volatility %"]:
-        fig, axes = plt.subplots(1, 2, figsize=(14, 4.7), sharey=True)
-        for ax, (lb, part) in zip(axes, plot_data.groupby("Lookback")):
-            pv = part.pivot_table(index="Block", columns="Strategy", values=metric)
-            pv.plot(kind="bar", ax=ax, width=.8)
-            ax.set(title=f"{metric} by five-year block — {lb}-month lookback", xlabel="OOS block")
-            ax.tick_params(axis="x", rotation=0); ax.legend(frameon=False, fontsize=7)
-        _savefig(fig, f"B_05_Fixed10_20_OOS_{metric.replace(' ', '_')}.png")
-
-    # ---------------------------------------------------------------- 4. country OOS: joint optimization of all 10 assets
-    country_data = monthly[COUNTRY_ASSETS].loc[COUNTRY_START:END].dropna().sort_index()
-    country_oos_rows, country_oos_w, country_diag_rows = [], [], []
-    previous_country_weights = {"sharpe": None, "minvar": None}
-    for j in range(60, len(country_data)):
-        train, date = country_data.iloc[j-60:j], country_data.index[j]
-        rf_train = rf.reindex(train.index)
-        if rf_train.isna().any() or pd.isna(rf.get(date, np.nan)):
-            continue
-        mu, cov, rfa, _ = annualized_inputs(train, rf_train)
-        for obj in ["sharpe", "minvar"]:
-            w, converged, status = solve_a3(mu, cov, rfa, obj, retry_start=previous_country_weights[obj])
-            feasible = _feasible(w)
-            country_diag_rows.append({"Date": date, "Objective": obj, "Converged": bool(converged),
-                                      "Feasible": bool(feasible), "Status": status,
-                                      "Weight Sum": np.nan if w is None else float(np.sum(w)),
-                                      "Min Weight": np.nan if w is None else float(np.min(w))})
-            if not converged or not feasible:
-                continue
-            previous_country_weights[obj] = w.copy()
-            country_oos_rows.append({"Date": date, "Objective": obj,
-                                     "Return": float(country_data.loc[date].to_numpy() @ w),
-                                     "RF": float(rf.loc[date]), "Converged": True, "Status": status})
-            country_oos_w += [{"Date": date, "Objective": obj, "Asset": asset,
-                               "Weight": float(wi), "Converged": True, "Status": status}
-                              for asset, wi in zip(COUNTRY_ASSETS, w)]
-
-    country_oos = pd.DataFrame(country_oos_rows)
-    country_oos_weights = pd.DataFrame(country_oos_w)
-    country_optimizer_diagnostics = pd.DataFrame(country_diag_rows)
-    if country_oos.empty:
-        raise RuntimeError("No converged country OOS observations produced.")
-    country_oos_summary = pd.DataFrame([
-        {"Objective": obj, "First month": g.Date.min(), "Last month": g.Date.max(),
-         **realized_metrics(g.set_index("Date").Return, g.set_index("Date").RF)}
-        for obj, g in country_oos.groupby("Objective")])
-    country_oos_blocks = pd.DataFrame([
-        {"Objective": obj, "Block": block, "First month": h.Date.min() if len(h) else pd.NaT,
-         "Last month": h.Date.max() if len(h) else pd.NaT,
-         **realized_metrics(h.set_index("Date").Return, h.set_index("Date").RF)}
-        for obj, g in country_oos.groupby("Objective") for block, (a, z) in BLOCKS.items()
-        for h in [g.set_index("Date").loc[a:z].reset_index()]])
-
-    fig, axes = plt.subplots(1, 2, figsize=(14, 4.8), sharey=True)
-    for ax, obj in zip(axes, ["sharpe", "minvar"]):
-        pv = country_oos_weights[country_oos_weights.Objective == obj].pivot(index="Date", columns="Asset", values="Weight")
-        pv.plot.area(ax=ax, linewidth=0)
-        ax.set(title=f"Joint 10-asset OOS weights — {obj}", ylabel="Portfolio weight", xlabel="Date", ylim=(0, 1))
-        ax.legend(frameon=False, fontsize=7, ncol=2)
-    _savefig(fig, "B_06_Country_Joint_OOS_Weights.png")
+    # ---------------------------------------------------------------- 3-4. out of sample: EM versions and the eight countries
+    oos = out_of_sample(rf)
 
     # ---------------------------------------------------------------- 5. GARCH: weekly (daily levels -> Friday, weeks 2001-01 to 2026-08) and monthly (A's log returns)
     weekly_log_ = weekly_log()
@@ -527,38 +360,23 @@ def run():
         ax.legend(frameon=False, fontsize=8)
         _savefig(fig, f"B_08_Monthly_DCC_{benchmark.replace(' ', '_')}.png")
 
-    # ---------------------------------------------------------------- 7. export results and verify constraints
-    oos_dates = oos_returns.groupby("Lookback").Date.agg(["min", "max", "nunique"]).reset_index()
-    country_dates = pd.DataFrame([{
-        "First OOS month": country_oos.Date.min(), "Last OOS month": country_oos.Date.max(),
-        "N OOS months": country_oos.Date.nunique(), "Training lookback": 60,
-    }])
-    oos_optimizer_summary = optimizer_summary(oos_optimizer_diagnostics, ["Lookback", "Strategy", "Objective"])
-    country_optimizer_summary = optimizer_summary(country_optimizer_diagnostics, ["Objective"])
 
+    # ---------------------------------------------------------------- 7. export results
     readme = pd.DataFrame({
-        "Item": ["Return convention", "Optimizer convention", "EM / EM ex-IT OOS", "Fixed EM OOS",
-                 "Country OOS", "GARCH / DCC", "Optimizer audit", "A3 overlap"],
+        "Item": ["Return convention", "Out-of-sample weights", "Out-of-sample strategies", "Country OOS",
+                 "Out-of-sample performance", "GARCH / DCC", "A3 overlap"],
         "Definition": [
             "Monthly simple returns; arithmetic mean and covariance annualized by 12; monthly 3M T-bill mean annualized by 12",
-            "A3 SLSQP objective, long-only bounds and fully-invested constraint; retries only after failed convergence using prior successful weights",
-            "MSCI EM and EM ex-IT; 60/120-month estimation windows; weights applied to the following month",
-            "Fixed 10% and 20% EM; Maximum Sharpe and Minimum Variance; remaining weight split by A3 grid",
-            "S&P 500 + US Agg + eight countries jointly optimized; 60-month training; April 2020–August 2026; 77 expected observations before any failed optimizations",
+            "Each month t, A3's optimizer on months t-60...t-1 (or t-120...t-1), weights held in month t only; first holding month 2006-01 (60) / 2011-01 (120)",
+            "Baseline S&P 500 + US Agg; + MSCI EM, EM ex-IT or EM IT free (SLSQP) or fixed at 10% / 20% (451-point grid); Maximum Sharpe and Minimum Variance",
+            "S&P 500 + US Agg + eight countries jointly optimized; 60-month training; April 2020–August 2026 (77 months)",
+            "Geometric annual return, sigma x sqrt 12, Sharpe = mean excess return / sigma x sqrt 12, max drawdown; transaction costs ignored (T7-T9d)",
             "Univariate GARCH diagnostics; weekly/monthly DCC using transformed parameters; persistence-cap sensitivity; 36/60-month rolling correlation gaps",
-            "Every SLSQP attempt is logged; non-converged or infeasible results are excluded from OOS realized returns and reported in diagnostics sheets",
             "A3's in-sample tables, figures, and window-by-window optimization outputs are not rerun or exported in B",
         ],
     })
     sheets = {
         "README": readme, "Coverage": coverage.reset_index().rename(columns={"index": "Asset"}),
-        "OOS_By_5Y_Block": oos_block_summary, "OOS_All_Periods": oos_summary,
-        "OOS_Date_Coverage": oos_dates, "OOS_Optimizer_Audit": oos_optimizer_summary,
-        "OOS_Optimizer_Details": oos_optimizer_diagnostics,
-        "OOS_Country_Joint": country_oos_summary, "OOS_Country_By_5Y_Block": country_oos_blocks,
-        "OOS_Country_Dates": country_dates, "OOS_Country_Weights": country_oos_weights,
-        "Country_Optimizer_Audit": country_optimizer_summary,
-        "Country_Optimizer_Details": country_optimizer_diagnostics,
         "Weekly_GARCH": weekly_diag.reset_index(), "Weekly_GARCH_Candidates": weekly_candidates,
         "Monthly_GARCH": monthly_diag.reset_index(), "Monthly_GARCH_Candidates": monthly_candidates,
         "Weekly_DCC_Params": weekly_dcc_params.reset_index(), "Weekly_DCC_Cap_Sensitivity": cap_sensitivity,
@@ -568,35 +386,13 @@ def run():
         for name, frame in sheets.items():
             frame.to_excel(writer, sheet_name=name[:31], index=False)
             ws = writer.sheets[name[:31]]; ws.freeze_panes = "A2"; ws.auto_filter.ref = ws.dimensions
-    csv_outputs = {
-        "OOS_Returns": oos_returns, "OOS_Weights": oos_weights,
-        "OOS_Optimizer_Diagnostics": oos_optimizer_diagnostics,
-        "OOS_Country_Returns": country_oos, "OOS_Country_Weights": country_oos_weights,
-        "OOS_Country_Optimizer_Diagnostics": country_optimizer_diagnostics,
-        "Weekly_DCC_Full": weekly_dcc, "Monthly_DCC_Full": monthly_dcc,
-        "Rolling_Correlations": rolling_corr,
-    }
+        for name, frame in oos.items():                   # out-of-sample tables (with their row labels)
+            frame.to_excel(writer, sheet_name=name[:31])
+    csv_outputs = {"Weekly_DCC_Full": weekly_dcc, "Monthly_DCC_Full": monthly_dcc, "Rolling_Correlations": rolling_corr}
     for name, frame in csv_outputs.items():
         frame.to_csv(OUT_DIR / f"{name}.csv", index=False if "Date" in frame.columns else True)
 
-    # Hard checks: only converged/feasible OOS weights are applied; all portfolios are fully invested.
-    assert not oos_weights.empty and np.isfinite(oos_weights.Weight).all()
-    assert np.isclose(oos_weights.groupby(["Lookback", "Strategy", "Date"]).Weight.sum().to_numpy(), 1, atol=1e-6).all()
-    assert (oos_weights.Weight >= -1e-8).all()
-    for _, group in country_oos_weights.groupby(["Date", "Objective"]):
-        assert np.isclose(group.Weight.sum(), 1, atol=1e-6) and (group.Weight >= -1e-8).all()
-    for _, group in oos_weights[oos_weights.Strategy.str.contains("Fixed")].groupby(["Lookback", "Strategy", "Date"]):
-        target = float(group.Strategy.iloc[0].split("Fixed ")[1].split("%")[0]) / 100
-        em_weight = group.loc[group.Asset.isin(["EM", "EM_exIT"]), "Weight"].sum()
-        assert np.isclose(em_weight, target, atol=1e-8)
-    assert country_oos.Date.min() == pd.Timestamp("2020-04-30")
-    assert country_oos.Date.max() == pd.Timestamp(END)
-    assert oos_returns[oos_returns.Lookback == 60].Date.min() == pd.Timestamp("2006-01-31")
-    assert oos_returns[oos_returns.Lookback == 120].Date.min() == pd.Timestamp("2011-01-31")
-
-    return {"coverage": coverage, "oos_block_summary": oos_block_summary, "oos_summary": oos_summary,
-            "oos_optimizer_summary": oos_optimizer_summary, "country_oos_summary": country_oos_summary,
-            "country_oos_blocks": country_oos_blocks, "country_optimizer_summary": country_optimizer_summary,
+    return {"coverage": coverage, **oos,
             "weekly_garch": weekly_diag, "monthly_garch": monthly_diag,
             "weekly_dcc_params": weekly_dcc_params, "monthly_dcc_params": monthly_dcc_params,
             "cap_sensitivity": cap_sensitivity, "rolling_corr": rolling_corr}

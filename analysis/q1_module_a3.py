@@ -5,53 +5,60 @@ would an optimizer choose?
 
 | Step | Question | Assets | Sample, windows | Output |
 |---|---|---|---|---|
-| 1 | What is the baseline? | S&P 500 + U.S. Aggregate | 2001-01...2026-08; rolling 5-year (21) and 10-year (16) | T2 |
+| 1 | What is the baseline? | S&P 500 + U.S. Aggregate | 2001-01...2026-08; rolling 5-year (21) and 10-year (16) | T1-T2 |
 | 2 | Does adding MSCI EM help, at different times and amounts? | + MSCI EM fixed at 0%, 10%, ..., 100% | same | Fig 1-2, T3-T4 |
-| 3 | Is it about tech? | same with EM ex-IT instead of MSCI EM | same | Fig 1-2, T3-T4 |
+| 3 | Is it about tech? | same with EM ex-IT (EM without tech) and EM IT (EM tech only) | same | Fig 1-2b, T3-T4b |
 | 4 | Which EM countries would the optimizer choose? | S&P 500 + U.S. Aggregate + 8 countries, weights free | 2015-04...2026-08; rolling 5-year (7) | Fig 3-4, T5-T6 |
+| 8 | Where do EM's returns come from? (exhibit) | TSMC ADR vs MSCI Taiwan, MSCI EM and a 60/40 portfolio | 2006-09...2026-08 (20 years) | Fig 8, T14 |
+
+The out-of-sample tests (60- and 120-month look-backs, held one month) and DCC-GARCH are in Module B.
 
 S&P 500 total return (SPXT), Bloomberg U.S. Aggregate total return (LBUSTRUU), MSCI net USD indices.
 Monthly simple returns; mean and covariance annualized (x 12, arithmetic). Risk-free rate = average 3-month
 T-bill in the window. Long-only, weights sum to 1. Rolling windows move one year at a time; every window ends
 in August. Steps 2-3: EM is fixed at x; the optimizer chooses the split of the remaining 1 - x between the
 S&P 500 and U.S. Aggregate on a 2,001-point grid; the max-Sharpe and min-variance portfolios are reported.
+EM ex-IT = (r_EM - w r_EM IT) / (1 - w), w = last month's IT share of MSCI EM. EM IT is an analytical
+comparison (no liquid fund tracks it): it shows where EM's return comes from, not an investable choice.
 """
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.ticker as mtick  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from scipy.optimize import minimize  # noqa: E402
 
 from . import config as C  # noqa: E402
-from .q1_data import COUNTRIES, END, GOLD, GREY, NAVY, panel  # noqa: E402
+from .q1_data import BLUE, COUNTRIES, END, GOLD, GREY, NAVY, RED, panel  # noqa: E402
 
-START, START_C = "2001-01", "2015-04"          # steps 1-3 / step 4
+START, START_C = "2001-01", "2015-04"          # steps 1-3 / step 4 (first month with returns for all 8 countries)
 WINDOWS_Y = [5, 10]                            # rolling window lengths (years), steps 1-3
 EM_STEPS = np.round(np.arange(0, 1.01, 0.10), 2)
 GRID = 2001                                    # grid points for the S&P 500 / U.S. Agg split
-US, VERSIONS = ["S&P 500", "US Agg"], ["MSCI EM", "EM ex-IT"]
-PALETTE = dict(zip(US + COUNTRIES, [NAVY, "#B9C2D0", GOLD, "#4F7CAC", "#C0392B", "#E67E22", "#27AE60", "#8E44AD", "#16A085", "#7F8C8D"]))
+US, VERSIONS = ["S&P 500", "US Agg"], ["MSCI EM", "EM ex-IT", "EM IT"]
+ASSETS = US + COUNTRIES
+PALETTE = dict(zip(ASSETS, [NAVY, "#B9C2D0", GOLD, BLUE, RED, "#E67E22", "#27AE60", "#8E44AD", "#16A085", "#7F8C8D"]))
 OUT = C.OUT_DIR / "q1" / "module_A3"
 
 
-def _save(name, dpi=150):
+def _save(name, dpi=150, tight=True):
     OUT.mkdir(parents=True, exist_ok=True)
-    plt.savefig(OUT / name, dpi=dpi, bbox_inches="tight"); plt.close("all")
+    plt.savefig(OUT / name, dpi=dpi, bbox_inches="tight" if tight else None); plt.close("all")
 
 
 def data():
-    """A3's return panel: S&P 500, U.S. Agg, MSCI EM, EM IT, countries, EM ex-IT; and the risk-free rate."""
+    """A3's return panel (Module A's monthly panel): S&P 500, U.S. Agg, the three EM versions, MSCI USA and the
+    8 countries; and the risk-free rate."""
     p = panel()
-    ret = pd.concat([p["us"], p["ret"][["EM", "EM_IT"]].rename(columns={"EM": "MSCI EM", "EM_IT": "EM IT"}),
-                     p["ret"][COUNTRIES]], axis=1).loc[START:END]
-    w_it = p["TS_ALL"].shift(1).reindex(ret.index)
-    ret["EM ex-IT"] = ((ret["MSCI EM"] - w_it * ret["EM IT"]) / (1 - w_it)).where(w_it.notna())
-    return ret, p["rf"]
+    em = p["ret"][["EM", "EM_IT", "EM_exIT", "USA", *COUNTRIES]].rename(
+        columns={"EM": "MSCI EM", "EM_IT": "EM IT", "EM_exIT": "EM ex-IT"})
+    return pd.concat([p["us"], em], axis=1).loc[START:END], p["rf"]
 
 
 def windows(start, years):
+    """Rolling windows of `years` years, one ending each August: {label: (first month, last month)}."""
     first_end = pd.Timestamp(start) + pd.DateOffset(years=years)
     first_end = pd.Timestamp(f"{first_end.year if first_end.month <= 8 else first_end.year + 1}-08-31")
     ends = pd.date_range(first_end, pd.Period(END, "M").end_time.normalize(), freq="12ME")
@@ -102,17 +109,13 @@ def run():
     def describe(a, z):
         r = ret.loc[a:z, US + VERSIONS]
         return pd.DataFrame({"return %": r.mean() * 1200, "vol %": r.std() * np.sqrt(12) * 100, "corr S&P 500": r.corrwith(r["S&P 500"])})
-    t1 = pd.concat({(f"{y}y", w): describe(a, z) for y in WINDOWS_Y for w, (a, z) in WIN[y].items()}).round(2)
-    t2 = pd.DataFrame({(f"{y}y", w): summarize(fixed_em("MSCI EM", 0.0, a, z)) for y in WINDOWS_Y for w, (a, z) in WIN[y].items()}).T.round(2)
-    results["T1_inputs"] = t1; results["T2_baseline"] = t2
+    results["T1_inputs"] = pd.concat({(f"{y}y", w): describe(a, z) for y in WINDOWS_Y for w, (a, z) in WIN[y].items()}).round(2)
+    results["T2_baseline"] = pd.DataFrame({(f"{y}y", w): summarize(fixed_em("MSCI EM", 0.0, a, z))
+                                           for y in WINDOWS_Y for w, (a, z) in WIN[y].items()}).T.round(2)
 
     # ---------------------------------------------------------------- steps 2-3: EM fixed at 0%, 10%, ..., 100%
-    rows = []
-    for y in WINDOWS_Y:
-        for w, (a, z) in WIN[y].items():
-            for v in VERSIONS:
-                for x in EM_STEPS:
-                    rows.append({"window length": f"{y}y", "window": w, "version": v, "EM %": int(round(x * 100)), **summarize(fixed_em(v, x, a, z))})
+    rows = [{"window length": f"{y}y", "window": w, "version": v, "EM %": int(round(x * 100)), **summarize(fixed_em(v, x, a, z))}
+            for y in WINDOWS_Y for w, (a, z) in WIN[y].items() for v in VERSIONS for x in EM_STEPS]
     t3 = pd.DataFrame(rows).set_index(["window length", "window", "version", "EM %"])
     base = t3.xs(0, level="EM %")
     t3["Sharpe gain"] = t3["max-Sharpe Sharpe"] - base["max-Sharpe Sharpe"].reindex(t3.index.droplevel("EM %")).values
@@ -125,10 +128,20 @@ def run():
                           "Sharpe gain at 10%": g.loc[10, "Sharpe gain"],
                           "best EM % (min var)": g["min-var vol %"].idxmin(), "vol change at best (pp)": g["min-var vol change"].min(),
                           "vol change at 10% (pp)": g.loc[10, "min-var vol change"]})
-    t4 = t3.groupby(level=["window length", "window", "version"], sort=False).apply(best).round(3)
-    results["T3_fixed_EM_all"] = t3; results["T4_best_share"] = t4
+    results["T3_fixed_EM_all"] = t3
+    results["T4_best_share"] = t3.groupby(level=["window length", "window", "version"], sort=False).apply(best).round(3)
 
-    # Fig 1: efficient frontiers, every window; one curve per EM share (light = 0%, dark = 100%)
+    # T4b: EM's beta and correlation on MSCI USA in each 5-year window (log returns), same windows as steps 2-3
+    lr = np.log1p(ret[VERSIONS + ["USA"]])
+
+    def link(a, z):
+        d = lr.loc[a:z]; out = {}
+        for v in VERSIONS:
+            out[(v, "beta on USA")] = d[v].cov(d["USA"]) / d["USA"].var(); out[(v, "corr with USA")] = d[v].corr(d["USA"])
+        return pd.Series(out)
+    results["T4b_beta_by_window"] = pd.DataFrame({w: link(a, z) for w, (a, z) in WIN[5].items()}).T.round(3)
+
+    # Fig 1: efficient frontiers, every window; one curve per EM share (light = 0%, dark = 100%); dots = max Sharpe
     cmap = plt.get_cmap("viridis")
     for y in WINDOWS_Y:
         wins = list(WIN[y]); n = len(wins); cols = 4; rws = int(np.ceil(n / cols))
@@ -147,20 +160,29 @@ def run():
             sm = plt.cm.ScalarMappable(cmap=cmap, norm=plt.Normalize(0, 100)); fig.colorbar(sm, ax=axes, fraction=0.015, label="EM share %")
             _save(f'fig1_frontiers_{v.replace(" ", "_")}_{y}y.png')
 
-    # Fig 2: Sharpe gain by EM share over time
+    # Fig 2: Sharpe gain by EM share over time; Fig 2b: the three EM versions at 10%, 5-year windows
     for y in WINDOWS_Y:
-        fig, axes = plt.subplots(1, 2, figsize=(14, 4), sharey=True)
+        fig, axes = plt.subplots(1, len(VERSIONS), figsize=(7 * len(VERSIONS), 4), sharey=True)
         for ax, v in zip(axes, VERSIONS):
             g = t3.xs((f"{y}y", v), level=["window length", "version"])["Sharpe gain"].unstack("EM %")
             for k, x in enumerate(EM_STEPS[1:]):
                 ax.plot(range(len(g)), g[int(round(x * 100))], color=cmap((k + 1) / (len(EM_STEPS) - 1)), lw=1.4, label=f"{int(round(x * 100))}%")
             ax.axhline(0, color="black", lw=0.8); ax.set_xticks(range(len(g))); ax.set_xticklabels([w[-7:] for w in g.index], rotation=90, fontsize=7)
             ax.set_title(f"{v}: Sharpe gain vs. no EM ({y}-year windows, by window end)")
-        axes[1].legend(frameon=False, fontsize=7, ncol=2)
+        axes[-1].legend(frameon=False, fontsize=7, ncol=2)
         _save(f"fig2_sharpe_gain_{y}y.png")
 
+    g10 = t3.xs(("5y", 10), level=["window length", "EM %"])["Sharpe gain"].unstack("version")[VERSIONS]
+    g10.index = [w[-7:-3] for w in g10.index]
+    fig, ax = plt.subplots(figsize=(9, 3.6))
+    for v, col in zip(VERSIONS, [NAVY, GOLD, BLUE]):
+        ax.plot(g10.index, g10[v], color=col, lw=2, label=v)
+    ax.axhline(0, color="black", lw=0.8); ax.set_xticks(g10.index[::2])
+    ax.set(title="Fig 2b. Sharpe gain from holding 10% EM, by version (5-year windows, by window end)", ylabel="Sharpe gain vs. no EM")
+    ax.legend(frameon=False, ncol=3)
+    _save("fig2b_sharpe_gain_10pct_versions.png")
+
     # ---------------------------------------------------------------- step 4: countries
-    ASSETS = US + COUNTRIES
     WIN4 = {**WIN_C, f"{START_C}…{END} (full)": (START_C, END)}
     rows, wts = {}, {}
     for w, (a, z) in WIN4.items():
@@ -172,9 +194,10 @@ def run():
                    "EM total, max Sharpe %": we[2:].sum() * 100, "EM total, min var %": ve[2:].sum() * 100,
                    "min-var vol baseline %": np.sqrt(vb @ S_b @ vb) * 100, "min-var vol with countries %": np.sqrt(ve @ S_e @ ve) * 100}
         wts[("max Sharpe", w)] = pd.Series(we, ASSETS) * 100; wts[("min variance", w)] = pd.Series(ve, ASSETS) * 100
-    t5 = pd.DataFrame(rows).T.round(3); t5w = pd.DataFrame(wts).T.round(1)
-    t6 = pd.DataFrame({w: ret.loc[a:z, ASSETS].corrwith(ret.loc[a:z, "S&P 500"]) for w, (a, z) in WIN4.items()}).T.round(2)
-    results["T5_countries_summary"] = t5; results["T5b_countries_weights"] = t5w; results["T6_country_corr_SP500"] = t6
+    t5w = pd.DataFrame(wts).T.round(1)
+    results["T5_countries_summary"] = pd.DataFrame(rows).T.round(3)
+    results["T5b_countries_weights"] = t5w
+    results["T6_country_corr_SP500"] = pd.DataFrame({w: ret.loc[a:z, ASSETS].corrwith(ret.loc[a:z, "S&P 500"]) for w, (a, z) in WIN4.items()}).T.round(2)
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 4.2), sharey=True)
     for ax, k in zip(axes, ["max Sharpe", "min variance"]):
@@ -197,13 +220,53 @@ def run():
     fig.suptitle("Fig 4. Efficient frontier with and without the 8 EM countries (x = volatility %, y = return %)")
     _save("fig4_country_frontiers.png")
 
+    # ---------------------------------------------------------------- step 8: TSMC exhibit
+    # Growth of $100, 2006-09...2026-08 (240 months). TSMC = NYSE ADR, Yahoo Finance monthly Adj Close (dividends
+    # reinvested); Yahoo labels each month's close by the first day of the month, moved here to month-end.
+    # 60/40 = 60% S&P 500 + 40% U.S. Aggregate, rebalanced monthly; MSCI Taiwan and MSCI EM as in steps 1-4.
+    tsm = pd.read_csv(C.DATA_DIR / "TSM_monthly.csv", parse_dates=["Date"]).set_index("Date")["Adj Close"]
+    tsm.index = tsm.index.to_period("M").to_timestamp("M")
+    r8 = pd.DataFrame({"TSMC (ADR)": tsm.pct_change(), "MSCI Taiwan": ret["Taiwan"], "MSCI EM": ret["MSCI EM"],
+                       "60/40": 0.6 * ret["S&P 500"] + 0.4 * ret["US Agg"], "S&P 500": ret["S&P 500"]}).loc["2006-09":END]
+    C8 = ["TSMC (ADR)", "MSCI Taiwan", "MSCI EM", "60/40"]
+    assert len(r8) == 240 and r8[C8].notna().all().all(), "expected 240 complete months"
+    g8 = 100 * (1 + r8[C8]).cumprod()
+    g8.loc[pd.Timestamp("2006-08-31")] = 100; g8 = g8.sort_index()
+    r5 = r8.loc["2021-09":]
+    results["T14_tsmc_exhibit"] = pd.DataFrame({
+        "growth of $100": g8.iloc[-1], "CAGR %": ((g8.iloc[-1] / 100) ** (12 / len(r8)) - 1) * 100,
+        "vol %": r8[C8].std() * np.sqrt(12) * 100, "max drawdown %": (g8 / g8.cummax() - 1).min() * 100,
+        "corr S&P 500": r8[C8].corrwith(r8["S&P 500"]), "corr TSMC": r8[C8].corrwith(r8["TSMC (ADR)"]),
+        "CAGR % 2021-09…2026-08": ((1 + r5[C8]).prod() ** (12 / len(r5)) - 1) * 100}).round(2)
+
+    style = {"TSMC (ADR)": (RED, 2.2), "MSCI Taiwan": (GOLD, 1.8), "MSCI EM": (BLUE, 1.8), "60/40": (NAVY, 1.8)}
+    fig, ax = plt.subplots(figsize=(10, 5.6))
+    for c in C8:
+        col, lw = style[c]
+        ax.plot(g8.index, g8[c], color=col, lw=lw)
+        ax.annotate(f"{c}  ${g8[c].iloc[-1]:,.0f}", (g8.index[-1], g8[c].iloc[-1]), xytext=(6, 0), textcoords="offset points",
+                    va="center", color=col, fontsize=10, fontweight="bold")
+    ax.set_yscale("log"); ax.set_yticks([50, 100, 200, 500, 1000, 2000, 5000])
+    ax.yaxis.set_major_formatter(mtick.FuncFormatter(lambda v, _: f"${v:,.0f}")); ax.yaxis.set_minor_formatter(mtick.NullFormatter())
+    ax.set_xlim(g8.index[0], g8.index[-1] + pd.DateOffset(months=1)); ax.grid(axis="y", color="#E3E6EB", lw=0.8)
+    ax.set_title("Fig 8. Growth of $100, September 2006 to August 2026 (U.S. dollars, log scale)", loc="left", fontsize=12)
+    fig.text(0.01, 0.005, "TSMC: NYSE ADR, dividends reinvested (Yahoo Finance). 60/40: S&P 500 and Bloomberg U.S. Aggregate, "
+             "rebalanced monthly. MSCI indices from Bloomberg. Authors’ calculations.", fontsize=8, color="#5B6475")
+    fig.subplots_adjust(right=0.80, bottom=0.10)
+    _save("fig8_tsmc_exhibit.png", dpi=200, tight=False)
+
     # ---------------------------------------------------------------- save
     OUT.mkdir(parents=True, exist_ok=True)
     with pd.ExcelWriter(OUT / "module_A3_optimizer_results.xlsx") as xl:
-        pd.DataFrame({"setting": {"steps 1-3": f"{START}…{END}; rolling {WINDOWS_Y} years, one window ending each August; EM fixed 0–100% in 10% steps; S&P 500 / U.S. Agg split chosen by grid search",
-                                  "step 4": f"{START_C}…{END}; rolling 5 years; S&P 500, U.S. Agg and 8 countries, weights free (SLSQP)",
-                                  "returns": "monthly simple returns; mean and covariance annualized x12",
-                                  "risk-free": "average 3-month T-bill in window", "constraints": "long-only, weights sum to 1"}}).to_excel(xl, sheet_name="README")
+        pd.DataFrame({"setting": {
+            "steps 1-3": f"{START}…{END}; rolling {WINDOWS_Y} years, one window ending each August; MSCI EM, EM ex-IT and EM IT fixed 0–100% "
+                         "in 10% steps; S&P 500 / U.S. Agg split chosen by grid search",
+            "step 4": f"{START_C}…{END}; rolling 5 years; S&P 500, U.S. Agg and 8 countries, weights free (SLSQP)",
+            "step 8": "2006-09…2026-08; TSMC ADR (Yahoo Adj Close, dividends reinvested), MSCI Taiwan, MSCI EM, "
+                      "60/40 = 0.6 S&P 500 + 0.4 U.S. Agg rebalanced monthly",
+            "returns": "monthly simple returns; mean and covariance annualized x12",
+            "risk-free": "average 3-month T-bill in window", "constraints": "long-only, weights sum to 1",
+            "out of sample, DCC": "Module B"}}).to_excel(xl, sheet_name="README")
         for name, df in results.items():
             df.to_excel(xl, sheet_name=name[:31])
     return results

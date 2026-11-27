@@ -81,13 +81,11 @@ def write_summary(data_tab, qa, qa3, qat, qb, qc, r3, rob, m):
         "Countries chosen by the optimizer (S&P 500 + U.S. Agg + 8 countries):",
         U.to_markdown(qa3["T5_countries_summary"], "{:.3f}"),
         "",
-        "## Module B - out-of-sample tests (60- and 120-month estimation windows, all available OOS months)",
-        U.to_markdown(qb["oos_summary"][qb["oos_summary"]["Block"] == "All available OOS"].set_index(["Lookback", "Strategy"])[
-            ["N months", "Annual Return %", "Annual Volatility %", "Sharpe", "Max Drawdown %"]], "{:.3f}"),
+        "## Module B - out-of-sample tests (60- and 120-month look-backs, held one month; total 2006-01 / 2011-01 to 2026-08)",
+        U.to_markdown(qb["T7_oos_performance"].xs("Total", level="period"), "{:.3f}"),
         "",
-        "Country portfolio (S&P 500 + U.S. Aggregate + eight countries, 60-month window):",
-        U.to_markdown(qb["country_oos_summary"].set_index("Objective")[
-            ["N months", "Annual Return %", "Annual Volatility %", "Sharpe", "Max Drawdown %"]], "{:.3f}"),
+        "Country portfolio (S&P 500 + U.S. Aggregate + eight countries, 60-month look-back, 2020-04 to 2026-08):",
+        U.to_markdown(qb["T9_oos_countries"], "{:.3f}"),
         "",
         "## Module C - is the Sharpe gain from adding EM beyond chance? (A's five-year blocks)",
         U.to_markdown(rc["C4c_sharpe_blocks"][["Sharpe gain, free EM", "p free", "Sharpe gain, EM = 10%", "p 10%", "GRS p"]].astype(float), "{:.3f}"),
@@ -119,20 +117,6 @@ def write_summary(data_tab, qa, qa3, qat, qb, qc, r3, rob, m):
         "",
         "![Event study](q2/step3_event_study.png)",
         "",
-        "## Diagnostics of equation (2) (Module C, section 4b)",
-        "Columns (1)-(14) as in the regression table; coefficients with Newey-West t, fit, joint Wald test of the four crisis terms, "
-        "residual diagnostics (p-values) and the largest VIF.",
-        "",
-        U.to_markdown(rc["C4b_p6_regression"], "{:.3f}"),
-        "",
-        "Is there an intercept break inside equation (2)? (crisis terms fixed)",
-        "",
-        U.to_markdown(rc["C4b_p6_break_in_equation"], "{:.3f}"),
-        "",
-        "Sensitivity to the Post date:",
-        "",
-        U.to_markdown(rc["C4b_p6_post_date"], "{:.3f}"),
-        "",
         "## Robustness (Question 2)",
         "### Local-currency EM returns",
         crisis_md(rob["local_ccy"]),
@@ -153,12 +137,12 @@ def main(fast=False):
     qa3 = q1_module_a3.run(); print("Module A3 done")
     qat = q1_module_a_tests.run(); print("Module A tests done")
     qb = q1_module_b.run(); print("Module B done")
-    raw = q2_data_prep.load_raw()                            # Question 2 data: Module C's section 4b checks equation (2) on it
-    m = q2_data_prep.build_monthly(raw)
-    daily = q2_data_prep.build_daily(raw)
-    qc = q1_module_c.run(fast=fast, q2_monthly=m.copy()); print(f"Module C done (break: {qc['BREAKS_C']})")
+    qc = q1_module_c.run(fast=fast); print(f"Module C done (break: {qc['BREAKS_C']})")
 
     # ---------------------------------------------------------------- Question 2
+    raw = q2_data_prep.load_raw()
+    m = q2_data_prep.build_monthly(raw)
+    daily = q2_data_prep.build_daily(raw)
     data_tab = describe_data(raw, m, daily)
     break_month = pd.Period(qc["BREAKS_C"][0], "M")
     m["Post"] = (m.index > break_month).astype(int)          # Post_t = 1 after Module C's break
