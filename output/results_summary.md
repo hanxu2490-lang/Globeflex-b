@@ -105,6 +105,31 @@ Countries chosen by the optimizer (S&P 500 + U.S. Agg + 8 countries):
 | 2021-09…2026-08 | 0.606 | 0.783 | 0.177 | 86.341 | 9.693 | 6.384 | 6.160 |
 | 2015-04…2026-08 (full) | 0.818 | 0.901 | 0.083 | 48.634 | 6.660 | 4.825 | 4.644 |
 
+Did EM's value come from its return or from low correlation? Sharpe gain of 10% EM, split into diversification only (EM given the S&P 500's mean return) and the return effect:
+| period | version | EM return % | S&P 500 return % | return gap (pp) | corr with S&P 500 | beta on S&P 500 | EM vol % | Sharpe gain at 10% | of which: diversification only | of which: return effect |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2001–05 | MSCI EM | 19.812 | 1.653 | 18.159 | 0.810 | 1.144 | 21.105 | 0.380 | -0.101 | 0.481 |
+| 2001–05 | EM ex-IT | 21.107 | 1.653 | 19.454 | 0.784 | 1.035 | 19.727 | 0.391 | -0.116 | 0.507 |
+| 2001–05 | EM IT | 16.147 | 1.653 | 14.494 | 0.723 | 1.657 | 34.212 | 0.166 | -0.182 | 0.348 |
+| 2006–10 | MSCI EM | 16.136 | 3.874 | 12.263 | 0.835 | 1.317 | 28.126 | 0.000 | -0.259 | 0.259 |
+| 2006–10 | EM ex-IT | 17.279 | 3.874 | 13.405 | 0.824 | 1.324 | 28.637 | 0.011 | -0.268 | 0.279 |
+| 2006–10 | EM IT | 10.187 | 3.874 | 6.314 | 0.796 | 1.249 | 27.948 | -0.068 | -0.211 | 0.143 |
+| 2011–15 | MSCI EM | -3.344 | 12.565 | -15.908 | 0.732 | 1.113 | 17.793 | -0.672 | -0.257 | -0.415 |
+| 2011–15 | EM ex-IT | -5.012 | 12.565 | -17.577 | 0.721 | 1.135 | 18.427 | -0.717 | -0.268 | -0.449 |
+| 2011–15 | EM IT | 6.194 | 12.565 | -6.371 | 0.667 | 0.973 | 17.067 | -0.417 | -0.245 | -0.172 |
+| 2016–20 | MSCI EM | 13.640 | 15.399 | -1.758 | 0.768 | 0.885 | 17.578 | -0.111 | -0.068 | -0.043 |
+| 2016–20 | EM ex-IT | 10.652 | 15.399 | -4.747 | 0.758 | 0.856 | 17.221 | -0.168 | -0.052 | -0.116 |
+| 2016–20 | EM IT | 27.265 | 15.399 | 11.866 | 0.685 | 0.986 | 21.968 | 0.107 | -0.163 | 0.271 |
+| 2021–26 | MSCI EM | 8.992 | 15.275 | -6.282 | 0.620 | 0.727 | 17.725 | -0.024 | 0.019 | -0.043 |
+| 2021–26 | EM ex-IT | 3.249 | 15.275 | -12.026 | 0.496 | 0.508 | 15.468 | -0.046 | 0.037 | -0.083 |
+| 2021–26 | EM IT | 25.222 | 15.275 | 9.947 | 0.655 | 1.356 | 31.300 | 0.027 | -0.036 | 0.063 |
+| Before break (2001-01…2009-10) | MSCI EM | 17.215 | 0.441 | 16.775 | 0.822 | 1.299 | 25.435 | 0.152 | -0.228 | 0.380 |
+| Before break (2001-01…2009-10) | EM ex-IT | 18.660 | 0.441 | 18.220 | 0.803 | 1.256 | 25.171 | 0.170 | -0.237 | 0.407 |
+| Before break (2001-01…2009-10) | EM IT | 11.237 | 0.441 | 10.796 | 0.738 | 1.465 | 31.944 | 0.005 | -0.236 | 0.241 |
+| After break (2009-11…2026-08) | MSCI EM | 7.729 | 14.858 | -7.129 | 0.714 | 0.887 | 17.854 | -0.043 | 0.007 | -0.050 |
+| After break (2009-11…2026-08) | EM ex-IT | 4.379 | 14.858 | -10.479 | 0.666 | 0.798 | 17.198 | -0.059 | 0.016 | -0.075 |
+| After break (2009-11…2026-08) | EM IT | 20.355 | 14.858 | 5.496 | 0.670 | 1.142 | 24.489 | 0.017 | -0.021 | 0.038 |
+
 ## Module B - out-of-sample tests (60- and 120-month look-backs, held one month; total 2006-01 / 2011-01 to 2026-08)
 | look-back | objective | portfolio | months | ann. return % | ann. vol % | Sharpe | max drawdown % |
 |---|---|---|---|---|---|---|---|
@@ -156,6 +181,30 @@ Country portfolio (S&P 500 + U.S. Aggregate + eight countries, 60-month look-bac
 | sharpe | + 8 countries | 77.000 | 7.904 | 13.556 | 0.414 | -24.555 |
 | minvar | Baseline | 77.000 | 0.730 | 5.908 | -0.342 | -16.513 |
 | minvar | + 8 countries | 77.000 | 0.966 | 5.756 | -0.312 | -15.916 |
+
+Out-of-sample portfolios in Question 2's stress months (average monthly return %, max Sharpe and min variance):
+| look-back | objective | month type | months | Baseline %/month | + 10% MSCI EM %/month | + 10% EM ex-IT %/month | + 10% EM IT %/month | 10% MSCI EM − baseline (pp) | 10% EM ex-IT − baseline (pp) | 10% EM IT − baseline (pp) | Baseline worst month % | + 10% MSCI EM worst month % |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 60m | sharpe | Normal months | 134.000 | 0.658 | 0.736 | 0.746 | 0.729 | 0.077 | 0.088 | 0.071 | -4.768 | -4.677 |
+| 60m | sharpe | Financial stress (Fin) | 79.000 | 0.151 | 0.132 | 0.103 | 0.180 | -0.019 | -0.049 | 0.029 | -9.210 | -9.461 |
+| 60m | sharpe | Geopolitical / trade stress (Geo) | 37.000 | 0.733 | 0.696 | 0.617 | 0.880 | -0.037 | -0.116 | 0.147 | -6.078 | -7.449 |
+| 60m | sharpe | Any stress, past (before 2018) | 62.000 | 0.271 | 0.358 | 0.350 | 0.355 | 0.087 | 0.078 | 0.084 | -5.882 | -5.323 |
+| 60m | sharpe | Any stress, current (from 2018) | 52.000 | 0.586 | 0.457 | 0.382 | 0.638 | -0.129 | -0.204 | 0.053 | -9.210 | -9.461 |
+| 60m | minvar | Normal months | 134.000 | 0.304 | 0.341 | 0.328 | 0.391 | 0.037 | 0.024 | 0.086 | -2.541 | -2.677 |
+| 60m | minvar | Financial stress (Fin) | 79.000 | 0.267 | 0.289 | 0.280 | 0.348 | 0.022 | 0.013 | 0.081 | -4.321 | -5.061 |
+| 60m | minvar | Geopolitical / trade stress (Geo) | 37.000 | 0.015 | 0.076 | 0.009 | 0.240 | 0.062 | -0.005 | 0.226 | -3.958 | -3.972 |
+| 60m | minvar | Any stress, past (before 2018) | 62.000 | 0.425 | 0.470 | 0.461 | 0.535 | 0.045 | 0.036 | 0.110 | -3.595 | -4.861 |
+| 60m | minvar | Any stress, current (from 2018) | 52.000 | 0.016 | 0.044 | -0.008 | 0.179 | 0.027 | -0.024 | 0.163 | -4.321 | -5.061 |
+| 120m | sharpe | Normal months | 108.000 | 0.628 | 0.604 | 0.589 | 0.691 | -0.024 | -0.039 | 0.063 | -4.768 | -4.553 |
+| 120m | sharpe | Financial stress (Fin) | 45.000 | 0.312 | 0.166 | 0.147 | 0.280 | -0.146 | -0.165 | -0.032 | -8.651 | -9.461 |
+| 120m | sharpe | Geopolitical / trade stress (Geo) | 37.000 | 0.732 | 0.710 | 0.641 | 0.877 | -0.022 | -0.091 | 0.145 | -5.634 | -6.395 |
+| 120m | sharpe | Any stress, past (before 2018) | 28.000 | 0.512 | 0.462 | 0.451 | 0.525 | -0.049 | -0.060 | 0.014 | -0.354 | -0.827 |
+| 120m | sharpe | Any stress, current (from 2018) | 52.000 | 0.660 | 0.567 | 0.513 | 0.740 | -0.094 | -0.148 | 0.080 | -8.651 | -9.461 |
+| 120m | minvar | Normal months | 108.000 | 0.253 | 0.262 | 0.238 | 0.374 | 0.010 | -0.015 | 0.121 | -2.541 | -2.677 |
+| 120m | minvar | Financial stress (Fin) | 45.000 | 0.218 | 0.148 | 0.140 | 0.201 | -0.070 | -0.078 | -0.017 | -4.400 | -5.061 |
+| 120m | minvar | Geopolitical / trade stress (Geo) | 37.000 | 0.005 | 0.076 | 0.009 | 0.240 | 0.072 | 0.005 | 0.235 | -4.055 | -3.972 |
+| 120m | minvar | Any stress, past (before 2018) | 28.000 | 0.528 | 0.462 | 0.451 | 0.525 | -0.066 | -0.077 | -0.003 | -0.388 | -0.827 |
+| 120m | minvar | Any stress, current (from 2018) | 52.000 | 0.016 | 0.045 | -0.006 | 0.179 | 0.028 | -0.022 | 0.163 | -4.400 | -5.061 |
 
 ## Module C - is the Sharpe gain from adding EM beyond chance? (A's five-year blocks)
 | asset | block | Sharpe gain, free EM | p free | Sharpe gain, EM = 10% | p 10% | GRS p |
@@ -327,3 +376,18 @@ Crisis vs non-crisis placebo (mean CAR[-5,+20], 5,000 placebo sets matched by Pa
 | t: phi dVIX |  | 0.365 |  | 0.948 |
 | phi dDXY |  | -0.428 |  | -0.532 |
 | t: phi dDXY |  | -3.909 |  | -4.796 |
+
+# Conclusions and the evidence behind them
+
+| conclusion | source | evidence | test |
+|---|---|---|---|
+| EM's link to the U.S. weakened, not strengthened | A T4; C C2 | corr with USA 0.80 → 0.62; beta 1.12 → 0.72; EM ex-IT beta 1.27 → 0.80 | Holm p = 0.008 |
+| One change, after the global financial crisis | C C1 | break 2009-10, 90% CI 2008-07…2011-01 | sup-F 26.8, 7.3; BIC 1, LWZ 0 breaks |
+| The remaining link to U.S. tech runs through Taiwan and Korea | A tests P1 | removing Taiwan + Korea lowers corr with US tech by 0.25 in 2021–26 | Holm p = 0.004 |
+| EM's early portfolio value came from its return, not low correlation | A3 T15; C C4c | 2001–05 Sharpe gain at 10% 0.38: diversification only -0.10, return effect 0.48 | GRS p = 0.005, Holm p (10%) = 0.036 |
+| Lower correlation now helps a little, but lower returns outweigh it | A3 T15 | 2021–26 EM ex-IT: diversification only 0.037, return effect -0.083, return gap -12.0 pp | descriptive |
+| Out of sample, a 10% EM allocation is fragile; only EM IT beats the baseline with both look-backs | B T7 | Sharpe 60m 0.59 → 0.62; 120m 0.70 → 0.60; 10% EM IT 0.64 and 0.72 | descriptive |
+| Choosing countries month by month hurts | B T9 | Sharpe 0.68 → 0.41 | descriptive; in-sample gains not beyond chance (C C4c) |
+| EM gives a U.S. portfolio no protection in stress months | B T9e | 10% MSCI EM − baseline, %/month: financial stress -0.019, current stress -0.129 | descriptive |
+| EM trailed World in past crises; current crises look like normal times | Q2 placebo | CAR[-5,+20] all -2.11, past -3.36, current -1.27 pp | p = 0.044, 0.026, 0.486 |
+| The dollar, not the type of crisis, drives EM's relative return | Q2 equation (2) | ΔDXY coefficient -0.426; Post -1.30; crisis terms insignificant | t = -3.95 (DXY), -2.86 (Post) |

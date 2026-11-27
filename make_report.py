@@ -19,7 +19,8 @@ FIGS = {"q2_event_paths": F / "q2_event_paths.png",
         "a_fig1_tech_share": Q1 / "module_A" / "fig1_tech_share.png",
         "b_weekly_dcc": Q1 / "module_B" / "B_07_Weekly_DCC.png",
         "c_fig4_step_vs_blocks": Q1 / "module_C" / "figC4_step_vs_five_year_blocks_v2.png",
-        "a3_fig2_sharpe_gain_5y": Q1 / "module_A3" / "fig2_sharpe_gain_5y.png"}
+        "a3_fig2_sharpe_gain_5y": Q1 / "module_A3" / "fig2_sharpe_gain_5y.png",
+        "a3_fig8_tsmc": Q1 / "module_A3" / "fig8_tsmc_exhibit.png"}
 
 
 def num(v, d=2, sign=False):
@@ -100,6 +101,70 @@ def q1_oos_table():
     rows.append("S&amp;P 500 + U.S. Aggregate + eight countries, 60-month look-back, 2020-04 to 2026-08")
     rows += [[f"{p} | {obj[o]}", *cells(c.loc[(o, p)])] for o in ["sharpe", "minvar"] for p in ["Baseline", "+ 8 countries"]]
     return table(["Portfolio", "Months", "Return %/yr", "Volatility %/yr", "Sharpe", "Max drawdown %"], rows, "num")
+
+
+def q1_return_vs_corr_table():
+    d = pd.read_excel(Q1 / "module_A3" / "module_A3_optimizer_results.xlsx", sheet_name="T15_gain_return_vs_correlation",
+                      index_col=[0, 1])
+    d.index = pd.MultiIndex.from_frame(d.index.to_frame().ffill())
+    rows = []
+    for per, g in d.groupby(level=0, sort=False):
+        rows.append(html.escape(per))
+        rows += [[v, num(r["EM return %"], 1), num(r["return gap (pp)"], 1, sign=True), num(r["corr with S&P 500"]),
+                  num(r["beta on S&P 500"]), num(r["Sharpe gain at 10%"], 3, sign=True),
+                  num(r["of which: diversification only"], 3, sign=True), num(r["of which: return effect"], 3, sign=True)]
+                 for (_, v), r in g.iterrows()]
+    return table(["Version", "EM return %/yr", "Gap to S&amp;P 500 (pp)", "Corr. with S&amp;P 500", "β on S&amp;P 500",
+                  "Sharpe gain, 10% EM", "Diversification only", "Return effect"], rows, "num")
+
+
+def q1_oos_break_table():
+    d = pd.read_excel(Q1 / "module_B" / "B_Module_Results.xlsx", sheet_name="T7_oos_performance", index_col=[0, 1, 2, 3])
+    d.index = pd.MultiIndex.from_frame(d.index.to_frame().ffill())
+    s = d["Sharpe"].unstack("period")
+    m = d["months"].unstack("period")
+    pers = ["Before break (…2009-10)", "After break (2009-11…)", "Total"]
+    order = ["Baseline"] + [f"+ {k} {v}" if k != "(free)" else f"+ {v} (free)"
+                            for v in ["MSCI EM", "EM ex-IT", "EM IT"] for k in ["(free)", "10%", "20%"]]
+    rows = []
+    for lb in ["60m", "120m"]:
+        mm = m.loc[(lb, "sharpe", "Baseline")]
+        rows.append(f"{lb[:-1]}-month look-back (months: " + ", ".join(
+            f"{p.split(' (')[0].lower()} {int(mm[p])}" for p in pers if pd.notna(mm[p])) + ")")
+        rows += [[p, *[num(s.loc[(lb, o, p), c]) for o in ["sharpe", "minvar"] for c in pers]] for p in order]
+    return table(["Portfolio", "Max Sharpe: before", "after", "total", "Min variance: before", "after", "total"], rows, "num")
+
+
+def q1_stress_table():
+    d = pd.read_excel(Q1 / "module_B" / "B_Module_Results.xlsx", sheet_name="T9e_oos_crisis_months", index_col=[0, 1, 2])
+    d.index = pd.MultiIndex.from_frame(d.index.to_frame().ffill())
+    obj = {"sharpe": "max Sharpe", "minvar": "min variance"}
+    rows = []
+    for lb in ["60m", "120m"]:
+        for o in ["sharpe", "minvar"]:
+            rows.append(f"{lb[:-1]}-month look-back, {obj[o]}")
+            rows += [[mt, int(r["months"]), num(r["Baseline %/month"]), num(r["10% MSCI EM − baseline (pp)"], 3, sign=True),
+                      num(r["10% EM ex-IT − baseline (pp)"], 3, sign=True), num(r["10% EM IT − baseline (pp)"], 3, sign=True),
+                      num(r["Baseline worst month %"])] for mt, r in d[(d.index.get_level_values(0) == lb) & (d.index.get_level_values(1) == o)].droplevel([0, 1]).iterrows()]
+    return table(["Month type", "Months", "Baseline %/month", "10% MSCI EM − baseline", "10% EM ex-IT − baseline",
+                  "10% EM IT − baseline", "Baseline worst month %"], rows, "num")
+
+
+def conclusions_table():
+    """The conclusions-and-evidence table run_all.py appends to results_summary.md."""
+    lines = (ROOT / "output" / "results_summary.md").read_text(encoding="utf-8").splitlines()
+    i = lines.index("# Conclusions and the evidence behind them")
+    rows = []
+    for ln in lines[i + 1:]:
+        if not ln.startswith("|"):
+            if rows:
+                break
+            continue
+        cells = [c.strip() for c in ln.strip("|").split("|")]
+        if cells[0] == "conclusion" or set(cells[0]) <= set("-: "):
+            continue
+        rows.append([html.escape(c).replace(" -", " −").replace("(-", "(−") for c in cells])
+    return table(["Conclusion", "Source", "Evidence", "Test"], rows, "concl")
 
 
 def q2_table1(panels, headers):
@@ -271,7 +336,7 @@ def build():
   technology the cause? Question 2: does EM do better relative to developed markets in today's crises than in past ones?</p>
   <div class="meta">Jun Wang, Yujia Chen, Xu Han, Yaqi Xiao, Luqi Yang · monthly data 2001-01 to 2026-08, daily data to 31 Aug 2026</div>
   <nav class="toc" aria-label="Sections">
-    <a href="#answers">Answers</a><a href="#data">Data</a><a href="#modA">Module A</a><a href="#modB">Module B</a>
+    <a href="#answers">Answers</a><a href="#conclusions">Evidence</a><a href="#data">Data</a><a href="#modA">Module A</a><a href="#modB">Module B</a>
     <a href="#modC">Module C</a><a href="#portfolio">Optimizer</a><a href="#selection">Crisis selection</a>
     <a href="#events">Event study</a><a href="#placebo">Placebo test</a><a href="#regression">Crisis regression</a>
   </nav>
@@ -284,8 +349,10 @@ def build():
   sensitivity to the U.S. <b>fell</b> (β 1.27 → 0.80, Holm p = 0.008), while EM's link to U.S. tech shows no significant change.
   In 2021–26, Taiwan and Korea carry much of EM's link to U.S. tech.</p></div>
   <div class="answer"><h4>Optimizer · Modules A3 and B</h4>
-  <p>EM's gain is significant only in the <b>early 2000s</b>. Since then the optimizer gives EM <b>0%</b>, including EM ex-IT today,
-  and adding EM does not reliably help out of sample. The optimizer's country gains cannot be told apart from chance.</p></div>
+  <p>EM's gain is significant only in the <b>early 2000s</b>, and it came from EM's <b>higher return</b>, not its low correlation.
+  Since then the optimizer gives EM <b>0%</b>, including EM ex-IT today, whose lower correlation helps a little but whose lower return
+  outweighs it. Out of sample a fixed EM share is fragile (only EM IT beats the stock-bond portfolio with both look-backs), and it gives
+  no protection in stress months.</p></div>
   <div class="answer"><h4>Question 2 · crises</h4>
   <p>Around the 15 named crises EM lost on average <b>2.11 points</b> against World over 26 trading days, more than on non-crisis dates
   (p = 0.044). The loss was larger in past crises (−3.36, p = 0.026) than in current ones (−1.27, p = 0.49). In the monthly regression,
@@ -293,11 +360,19 @@ def build():
 </div>
 </section>
 
+<section id="conclusions">
+<h2>Conclusions and the evidence behind them</h2>
+<div class="col"><p>The table that <code>run_all.py</code> adds to the end of <code>output/results_summary.md</code>: each conclusion with the
+table it comes from and the test behind it.</p></div>
+{conclusions_table()}
+</section>
+
 <section id="data" class="col">
 <h2>Data and design</h2>
 <ul class="tight">
 <li>MSCI USD net total-return indices for EM, USA, World and USA IT; MSCI country indices for the eight largest EM markets; EM Small Cap
-(price and net); a local-currency EM index; the S&amp;P 500 total return and the Bloomberg US Aggregate for the optimizer.</li>
+(price and net); a local-currency EM index; the S&amp;P 500 total return and the Bloomberg US Aggregate for the optimizer; TSMC's NYSE ADR
+(Yahoo Finance, dividends reinvested) for the Fig 8 exhibit.</li>
 <li>Question 1 (Modules A, A3, A tests, B, C): month-end data 2001-01 to 2026-08. Series are built in simple returns with last month's weights
 (EM ex-IT, EM ex-Taiwan &amp; Korea) and converted to log returns for correlations, betas and tests. Module B also uses weekly returns.</li>
 <li>Question 2: monthly log returns in % for the crisis regression and daily log returns for the event study. Crisis months: <b>Fin</b> =
@@ -327,13 +402,14 @@ against 0.02–0.03 in every earlier block; removing China raises it by 0.10 (Ho
 
 <section id="modB">
 <h2><span class="q">Question 1 · Module B</span>Time-varying correlations (DCC-GARCH)</h2>
-{figure("b_weekly_dcc", "Module B. Full-sample weekly DCC-GARCH correlations (log returns; EM Small Cap price index).")}
+{figure("b_weekly_dcc", "Module B. Weekly DCC-GARCH correlations, weeks ending January 2001 to August 2026 (log returns; EM Small Cap price index).")}
 <div class="col">
 <p>Each series gets an AR(2)-GARCH-t or AR(2)-GJR-GARCH-t model (weekly U.S. IT also tries EGARCH, skewed-t and ARCH(10) versions),
 chosen by the lowest BIC among the models that pass all three residual diagnostics; the pairwise DCC has its persistence capped at 0.998.
-Weekly U.S. IT is the one series where no model passes all three diagnostics, and EM Small Cap vs U.S. IT ends at the cap
-(a + b = 0.998), so that pair is boundary-sensitive. The weekly conditional correlation of EM with the U.S. averages 0.62 in 2003,
-0.68 in 2020, 0.57 in 2022 and 0.60 in 2026; with U.S. tech it averages 0.58, 0.65, 0.49 and 0.53 in the same years.</p>
+Weekly data cover the weeks ending January 2001 to August 2026. Every series has a model that passes all three diagnostics (weekly U.S. IT:
+AR(2)-GJR-GARCH with skewed-t errors), and no weekly pair is near the cap: a + b is 0.64–0.93, the same at caps of 0.995, 0.998 and 0.999.
+The weekly conditional correlation of EM with the U.S. averages 0.62 in 2003, 0.68 in 2020, 0.57 in 2022 and 0.61 in 2026; with U.S. tech
+it stays between 0.57 and 0.62 in every year.</p>
 </div>
 </section>
 
@@ -368,20 +444,36 @@ conditional on the break date. H1: EM ex-IT; H2: spread EM IT − EM ex-IT; H3: 
 <p>A U.S. investor holds the S&amp;P 500 and the U.S. Aggregate. The optimizer adds MSCI EM, EM ex-IT or EM IT at fixed shares of 0–100%
 (Module A3, rolling 5- and 10-year windows ending each August), lets eight EM countries enter freely (A3, from 2015-04), and runs the same
 optimizer out of sample (Module B): each month, weights from the previous 60 or 120 months are applied to the next month, with EM free,
-fixed at 10% or 20%, or the eight countries chosen jointly. Module C tests whether the in-sample gains are beyond chance.</p>
+fixed at 10% or 20%, or the eight countries chosen jointly. Module C tests whether the in-sample gains are beyond chance. Results are also
+split at Module C's October 2009 break.</p>
 </div>
 {figure("a3_fig2_sharpe_gain_5y", "Module A3, Fig 2. Sharpe gain over the stock-bond portfolio for each EM share, 5-year windows by window end.")}
 <div class="col">
 <ul class="tight">
 <li><b>EM's gain is significant only in the early 2000s.</b> In 2001–05 the gain is 0.43 (GRS p = 0.005, Holm 0.036), and even a fixed 10%
 adds 0.38.</li>
+<li><b>The early gain came from EM's return, not its low correlation</b> (Module A3, T15). T15 repeats the 10% calculation with EM's
+mean return set equal to the S&amp;P 500's, so what is left is the diversification effect alone and the rest is the return effect. In 2001–05
+the gain of 0.38 is −0.10 from diversification and +0.48 from EM's 18.2-point return lead. Before the break the split is −0.23 and +0.38;
+after it, +0.01 and −0.05, with EM 7.1 points a year behind the S&amp;P 500.</li>
+<li><b>Lower correlation now helps a little, but lower returns outweigh it.</b> In 2021–26 EM ex-IT has its lowest correlation with the
+S&amp;P 500 (0.50, β 0.51); diversification alone adds 0.037, but its 12.0-point return shortfall takes away 0.083. EM IT's small gain after
+the break (+0.017) comes from its return (+0.038), not from diversification (−0.021).</li>
 <li><b>Since then the optimizer gives EM 0%</b> in every 5-year window from 2007-09…2012-08 onward, including EM ex-IT today. A forced 10% costs
 little: −0.024 for EM and −0.046 for EM ex-IT in 2021–26.</li>
 <li><b>Out of sample</b> the result depends on the window. With 60 months, a fixed 10% or 20% MSCI EM raises the Sharpe ratio a little
 (max Sharpe 0.59 → 0.62 and 0.61; min variance 0.36 → 0.42 and 0.43). With 120 months it lowers the max-Sharpe portfolio (0.70 → 0.60 and 0.59).
 Free-weight EM is at or below the stock-bond portfolio in every case. The country portfolio (2020-04 to 2026-08) has a Sharpe ratio of 0.41
-(max Sharpe) and −0.31 (min variance). A fixed 10% in EM IT is the only version above the stock-bond portfolio with both look-backs
-(0.64 against 0.59, and 0.72 against 0.70).</li>
+(max Sharpe) and −0.31 (min variance), against 0.68 and −0.34 for the stock-bond portfolio over the same months. EM IT is the only version
+that beats the stock-bond portfolio with both look-backs: at 10% (0.64 against 0.59, and 0.72 against 0.70) and at 20% (0.63 and 0.75).</li>
+<li><b>Before and after the break.</b> The 60-month look-back has 46 holding months before the break and 202 after; the 120-month look-back
+starts in 2011, so all its months are after the break. Before the break a fixed 10% MSCI EM lifts the max-Sharpe ratio from −0.04 to 0.39;
+after it (60-month look-back), 10% MSCI EM (0.66) and 10% EM ex-IT (0.64) are below the stock-bond portfolio (0.69), and only EM IT is above (0.74 at 10%,
+0.77 at 20%).</li>
+<li><b>Stress months (T9e, descriptive).</b> In the 60-month max-Sharpe portfolio a fixed 10% MSCI EM adds 0.077 points a month in normal
+months but −0.019 in financial-stress months and −0.129 in current stress months (from 2018); with 120 months it costs 0.146 points in
+financial-stress months. In the min-variance portfolios the 10% MSCI EM differences are small (−0.070 to +0.072). EM IT is the exception, adding in
+most stress groups. EM gives a U.S. portfolio no protection in stress months.</li>
 <li><b>Countries.</b> The optimizer's country gains are not distinguishable from chance in any window, and the choice is unstable across
 bootstrap samples (Module A tests, O2).</li>
 </ul>
@@ -390,6 +482,24 @@ bootstrap samples (Module A tests, O2).</li>
 {q1_sharpe_table()}
 <div class="col"><h3>Out-of-sample tests (Module B)</h3></div>
 {q1_oos_table()}
+<div class="col"><h3>Before and after the October 2009 break: out-of-sample Sharpe ratios (Module B, T7)</h3></div>
+{q1_oos_break_table()}
+<p class="note">Before = holding months up to 2009-10, after = 2009-11 to 2026-08; – = no holding months in that period.</p>
+<div class="col"><h3>Stress months: average monthly return, %/month, and the change from a fixed 10% EM (Module B, T9e)</h3></div>
+{q1_stress_table()}
+<p class="note">Month types use Question 2's flags: Fin = MSCI World more than 10% below its running peak; Geo = GPR or TPU in its top decile;
+past = before 2018, current = from 2018; normal = neither Fin nor Geo. Fin and Geo months overlap. Descriptive, not a test.</p>
+<div class="col"><h3>Where the 10% Sharpe gain comes from: return vs diversification (Module A3, T15)</h3></div>
+{q1_return_vs_corr_table()}
+<p class="note">Max-Sharpe portfolio of the S&amp;P 500, the U.S. Aggregate and EM, EM fixed at 10%, against EM at 0%; annualised
+in-sample moments of monthly returns. Diversification only = the same calculation with EM's mean set equal to the S&amp;P 500's;
+return effect = total gain − diversification only. Before break = 2001-01…2009-10, after break = 2009-11…2026-08.</p>
+<div class="col"><h3>Where EM's returns come from: TSMC (Module A3, Fig 8 and T14, exhibit)</h3></div>
+{figure("a3_fig8_tsmc", "Module A3, Fig 8. Growth of $100, September 2006 to August 2026, TSMC (NYSE ADR) against MSCI Taiwan, MSCI EM and a 60/40 S&amp;P 500 / U.S. Aggregate portfolio.")}
+<div class="col"><p>Over the 20 years to August 2026, $100 in TSMC's ADR grew to $8,292 (24.7% a year, volatility 28.5%), MSCI Taiwan to
+$1,354 (13.9%), the 60/40 portfolio to $492 (8.3%) and MSCI EM to $356 (6.6%). TSMC's correlation with the S&amp;P 500 (0.58) is lower than
+MSCI EM's (0.74). In the last five years TSMC returned 30.5% a year, MSCI Taiwan 23.8% and MSCI EM 8.2%. This is an exhibit of one stock,
+not a test.</p></div>
 </section>
 
 <section id="selection">
