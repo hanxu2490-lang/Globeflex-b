@@ -9,6 +9,7 @@ would an optimizer choose?
 | 2 | Does adding MSCI EM help, at different times and amounts? | + MSCI EM fixed at 0%, 10%, ..., 100% | same | Fig 1-2, T3-T4 |
 | 3 | Is it about tech? | same with EM ex-IT (EM without tech) and EM IT (EM tech only) | same | Fig 1-2b, T3-T4b |
 | 4 | Which EM countries would the optimizer choose? | S&P 500 + U.S. Aggregate + 8 countries, weights free | 2015-04...2026-08; rolling 5-year (7) | Fig 3-4, T5-T6 |
+| 5 | Did EM's value come from its return or from low correlation? | Sharpe gain of 10% EM split into diversification only (EM given the S&P 500's mean return) and return effect | five-year blocks; before / after Module C's break | T15 |
 | 8 | Where do EM's returns come from? (exhibit) | TSMC ADR vs MSCI Taiwan, MSCI EM and a 60/40 portfolio | 2006-09...2026-08 (20 years) | Fig 8, T14 |
 
 The out-of-sample tests (60- and 120-month look-backs, held one month) and DCC-GARCH are in Module B.
@@ -31,7 +32,7 @@ import pandas as pd  # noqa: E402
 from scipy.optimize import minimize  # noqa: E402
 
 from . import config as C  # noqa: E402
-from .q1_data import BLUE, COUNTRIES, END, GOLD, GREY, NAVY, RED, panel  # noqa: E402
+from .q1_data import BLOCKS, BLUE, BREAK, COUNTRIES, END, GOLD, GREY, NAVY, RED, panel  # noqa: E402
 
 START, START_C = "2001-01", "2015-04"          # steps 1-3 / step 4 (first month with returns for all 8 countries)
 WINDOWS_Y = [5, 10]                            # rolling window lengths (years), steps 1-3
@@ -220,6 +221,34 @@ def run():
     fig.suptitle("Fig 4. Efficient frontier with and without the 8 EM countries (x = volatility %, y = return %)")
     _save("fig4_country_frontiers.png")
 
+    # ---------------------------------------------------------------- bridge: return or correlation? (five-year blocks)
+    # Sharpe gain from holding 10% EM (max Sharpe, split of the rest optimized), split into two parts:
+    #   diversification only = the gain if EM had earned the S&P 500's mean return, keeping its own volatility and correlation
+    #   return effect        = actual gain - diversification only, i.e. what EM's extra (or lower) return added
+    def gain10(v, a, z, same_return=False):
+        mu, S, r_f = inputs(US + [v], a, z)
+        if same_return:
+            mu = mu.copy(); mu[2] = mu[0]
+        def best(x):
+            s = np.linspace(0, 1 - x, GRID); W = np.column_stack([s, 1 - x - s, np.full_like(s, x)])
+            return np.max((W @ mu - r_f) / np.sqrt(np.einsum("ij,jk,ik->i", W, S, W)))
+        return best(0.10) - best(0.0)
+
+    after = (pd.Period(BREAK, "M") + 1).strftime("%Y-%m")
+    periods = {**BLOCKS, f"Before break ({START}…{BREAK})": (START, BREAK), f"After break ({after}…{END})": (after, END)}
+    rows = {}
+    for k, (a, z) in periods.items():
+        r = ret.loc[a:z]
+        for v in VERSIONS:
+            actual, div = gain10(v, a, z), gain10(v, a, z, same_return=True)
+            rows[(k, v)] = {"EM return %": r[v].mean() * 1200, "S&P 500 return %": r["S&P 500"].mean() * 1200,
+                            "return gap (pp)": (r[v].mean() - r["S&P 500"].mean()) * 1200,
+                            "corr with S&P 500": r[v].corr(r["S&P 500"]), "beta on S&P 500": r[v].cov(r["S&P 500"]) / r["S&P 500"].var(),
+                            "EM vol %": r[v].std() * np.sqrt(12) * 100,
+                            "Sharpe gain at 10%": actual, "of which: diversification only": div, "of which: return effect": actual - div}
+    t15 = pd.DataFrame(rows).T; t15.index.names = ["period", "version"]
+    results["T15_gain_return_vs_correlation"] = t15.round(3)
+
     # ---------------------------------------------------------------- step 8: TSMC exhibit
     # Growth of $100, 2006-09...2026-08 (240 months). TSMC = NYSE ADR, Yahoo Finance monthly Adj Close (dividends
     # reinvested); Yahoo labels each month's close by the first day of the month, moved here to month-end.
@@ -262,6 +291,8 @@ def run():
             "steps 1-3": f"{START}…{END}; rolling {WINDOWS_Y} years, one window ending each August; MSCI EM, EM ex-IT and EM IT fixed 0–100% "
                          "in 10% steps; S&P 500 / U.S. Agg split chosen by grid search",
             "step 4": f"{START_C}…{END}; rolling 5 years; S&P 500, U.S. Agg and 8 countries, weights free (SLSQP)",
+            "T15": "Sharpe gain from 10% EM by five-year block and before / after Module C's break; diversification only = gain if EM had "
+                   "the S&P 500's mean return with its own volatility and correlation; return effect = actual gain - diversification only",
             "step 8": "2006-09…2026-08; TSMC ADR (Yahoo Adj Close, dividends reinvested), MSCI Taiwan, MSCI EM, "
                       "60/40 = 0.6 S&P 500 + 0.4 U.S. Agg rebalanced monthly",
             "returns": "monthly simple returns; mean and covariance annualized x12",

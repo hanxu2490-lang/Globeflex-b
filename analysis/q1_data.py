@@ -16,6 +16,7 @@ COUNTRIES = ["Taiwan", "Korea", "China", "India", "Brazil", "South Africa", "Mex
 BLOCKS = {"2001–05": ("2001-01", "2005-12"), "2006–10": ("2006-01", "2010-12"), "2011–15": ("2011-01", "2015-12"),
           "2016–20": ("2016-01", "2020-12"), "2021–26": ("2021-01", END)}
 FULL = {"Full sample": (START, END)}
+BREAK = "2009-10"   # Module C's estimated break in EM on U.S. (last month of the first regime); run_all.py checks it
 NAVY, GOLD, GREY, BLUE, RED = "#1B2A41", "#D98E04", "#8A94A6", "#4F7CAC", "#C0392B"   # the team's palette
 
 # the teammates' file names -> the files in data/

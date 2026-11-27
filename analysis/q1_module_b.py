@@ -12,8 +12,11 @@ Out-of-sample tests (T7-T9d, Fig 5)
 - Baseline S&P 500 + U.S. Aggregate; + MSCI EM, EM ex-IT or EM IT, free or fixed at 10% / 20%. First holding month
   2006-01 (60 months; 248 months to 2026-08) or 2011-01 (120 months; 188 months). Geometric annual return, volatility,
   Sharpe ratio (mean excess return / sigma x sqrt 12) and maximum drawdown, by five-year block and in total.
+- Results are also split at Module C's break (October 2009); with 120 months there are no holding months before it.
 - Country test: S&P 500, U.S. Aggregate and all eight EM countries optimized jointly on the previous 60 months; first
   holding month April 2020. Transaction costs are ignored.
+- Stress months (T9e): the out-of-sample portfolios' average monthly return in Question 2's financial-stress and
+  geopolitical / trade-stress months, past (before 2018) and current, against normal months; descriptive, not a test.
 
 Dynamic-correlation tests
 - Weekly and monthly univariate GARCH diagnostics (`arch` package) followed by pairwise DCC-GARCH.
@@ -33,15 +36,17 @@ from scipy.special import expit, logit  # noqa: E402
 from statsmodels.stats.diagnostic import acorr_ljungbox, het_arch  # noqa: E402
 
 from . import config as C  # noqa: E402
-from .q1_data import BLUE, COUNTRIES, GOLD, NAVY, RED, panel, weekly_log  # noqa: E402
+from . import q2_data_prep  # noqa: E402
+from .q1_data import BLUE, BREAK, COUNTRIES, GOLD, NAVY, RED, panel, weekly_log  # noqa: E402
 
 OUT_DIR = C.OUT_DIR / "q1" / "module_B"
 START, END = "2001-01-31", "2026-08-31"
 US, VERSIONS = ["S&P 500", "US Agg"], ["MSCI EM", "EM ex-IT", "EM IT"]
 COUNTRY_ASSETS = US + COUNTRIES
 LOOKBACKS, FIXED = [60, 120], [0.10, 0.20]
+AFTER = (pd.Period(BREAK, "M") + 1).strftime("%Y-%m")
 EVAL = {"2006–10": ("2006", "2010"), "2011–15": ("2011", "2015"), "2016–20": ("2016", "2020"), "2021–26": ("2021", END),
-        "Total": ("2006", END)}
+        f"Before break (…{BREAK})": ("2006", BREAK), f"After break ({AFTER}…)": (AFTER, END), "Total": ("2006", END)}
 
 
 # ---------------------------------------------------------------- 2. A3 optimizer and out-of-sample backtest
@@ -128,6 +133,28 @@ def out_of_sample(rf):
     gap = pd.DataFrame({f"10% {v}": rel(oos[(60, "sharpe", f"+ 10% {v}")], oos[(60, "sharpe", "Baseline")]) for v in VERSIONS})
     gap["8 countries (optimizer, from 2020-04)"] = rel(*c_ser["sharpe"])
     res["T9d_oos_cumulative_vs_baseline"] = gap.round(2)
+
+    # crisis months: how the out-of-sample portfolios did in Question 2's stress months (Fin, Geo; past / current)
+    flags = q2_data_prep.build_monthly(q2_data_prep.load_raw())[["Fin", "Geo", "Crisis", "Current"]]
+    flags.index = flags.index.to_timestamp("M")
+    regimes = {"Normal months": flags["Crisis"] == 0, "Financial stress (Fin)": flags["Fin"] == 1,
+               "Geopolitical / trade stress (Geo)": flags["Geo"] == 1,
+               "Any stress, past (before 2018)": (flags["Crisis"] == 1) & (flags["Current"] == 0),
+               "Any stress, current (from 2018)": (flags["Crisis"] == 1) & (flags["Current"] == 1)}
+    names = ["Baseline"] + [f"+ 10% {v}" for v in VERSIONS]
+    rows = {}
+    for lb in LOOKBACKS:
+        for kind in ["sharpe", "minvar"]:
+            P = pd.DataFrame({n: oos[(lb, kind, n)] for n in names})
+            for g, mask in regimes.items():
+                p = P[mask.reindex(P.index).fillna(False).astype(bool)]
+                row = {"months": len(p), **{f"{n} %/month": p[n].mean() * 100 for n in names}}
+                row.update({f"{n[2:]} − baseline (pp)": (p[n] - p["Baseline"]).mean() * 100 for n in names[1:]})
+                row["Baseline worst month %"] = p["Baseline"].min() * 100
+                row["+ 10% MSCI EM worst month %"] = p["+ 10% MSCI EM"].min() * 100
+                rows[(f"{lb}m", kind, g)] = row
+    t9e = pd.DataFrame(rows).T; t9e.index.names = ["look-back", "objective", "month type"]
+    res["T9e_oos_crisis_months"] = t9e.round(3)
     with plt.rc_context({"axes.grid": False}):
         fig, ax = plt.subplots(figsize=(10, 3.8))
         for c, col in zip(gap.columns, [NAVY, GOLD, BLUE, RED]):
@@ -370,7 +397,7 @@ def run():
             "Each month t, A3's optimizer on months t-60...t-1 (or t-120...t-1), weights held in month t only; first holding month 2006-01 (60) / 2011-01 (120)",
             "Baseline S&P 500 + US Agg; + MSCI EM, EM ex-IT or EM IT free (SLSQP) or fixed at 10% / 20% (451-point grid); Maximum Sharpe and Minimum Variance",
             "S&P 500 + US Agg + eight countries jointly optimized; 60-month training; April 2020–August 2026 (77 months)",
-            "Geometric annual return, sigma x sqrt 12, Sharpe = mean excess return / sigma x sqrt 12, max drawdown; transaction costs ignored (T7-T9d)",
+            "Geometric annual return, sigma x sqrt 12, Sharpe = mean excess return / sigma x sqrt 12, max drawdown; by block, before / after the October 2009 break and in total; transaction costs ignored (T7-T9d). T9e: average monthly return in Question 2's stress months",
             "Univariate GARCH diagnostics; weekly/monthly DCC using transformed parameters; persistence-cap sensitivity; 36/60-month rolling correlation gaps",
             "A3's in-sample tables, figures, and window-by-window optimization outputs are not rerun or exported in B",
         ],
